@@ -1,4 +1,5 @@
 const PLATFORMS = ["sensor", "binary_sensor", "switch", "toggle_switch", "button", "number", "select"];
+const WRITABLE_PLATFORMS = ["switch", "toggle_switch", "button", "number", "select"];
 const TABLES = ["coil", "discrete_input", "holding_register", "input_register"];
 const TABLE_LABELS = {
   coil: "0x01 Read Coils",
@@ -8,6 +9,8 @@ const TABLE_LABELS = {
 };
 const DATA_TYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32"];
 const SELECTED_HUB_STORAGE_KEY = "universal_modbus.selected_hub";
+const TABLE_VIEW_STORAGE_PREFIX = "universal_modbus.table_view.";
+const SORTABLE_ENTITY_COLUMNS = ["name", "platform", "table", "register", "data_type", "value"];
 const MAX_UNIT_ID = 255;
 const DEFAULT_READ_FORMULA = "register_value * scale + offset";
 const DEFAULT_WRITE_FORMULA = "(value - offset) / scale";
@@ -49,6 +52,7 @@ class UniversalModbusPanel extends HTMLElement {
     this._tableScrollActiveUntil = 0;
     this._sortColumn = null;
     this._sortDirection = "asc";
+    this._showDataType = false;
     this._renderedValueTokens = new Map();
   }
 
@@ -131,7 +135,10 @@ class UniversalModbusPanel extends HTMLElement {
 
   _setEntryId(entryId) {
     const nextEntryId = entryId || null;
-    if (nextEntryId !== this._entryId) this._tableScrollLeft = 0;
+    if (nextEntryId !== this._entryId) {
+      this._tableScrollLeft = 0;
+      this._restoreTableView(nextEntryId);
+    }
     this._entryId = nextEntryId;
     try {
       if (this._entryId) window.localStorage.setItem(SELECTED_HUB_STORAGE_KEY, this._entryId);
@@ -141,6 +148,31 @@ class UniversalModbusPanel extends HTMLElement {
     if (this._entryId) url.searchParams.set("config_entry", this._entryId);
     else url.searchParams.delete("config_entry");
     window.history.replaceState(window.history.state, "", url);
+  }
+
+  _restoreTableView(entryId) {
+    let view;
+    if (entryId) {
+      try { view = JSON.parse(window.localStorage.getItem(`${TABLE_VIEW_STORAGE_PREFIX}${entryId}`)); }
+      catch (_err) { /* Default to profile order when browser storage is unavailable or invalid. */ }
+    }
+    this._showDataType = view?.showDataType === true;
+    const column = view?.sortColumn;
+    const available = SORTABLE_ENTITY_COLUMNS.includes(column) && (column !== "data_type" || this._showDataType);
+    this._sortColumn = available ? column : null;
+    this._sortDirection = available && view.sortDirection === "desc" ? "desc" : "asc";
+  }
+
+  _updateTableView(focusSelector) {
+    try {
+      window.localStorage.setItem(`${TABLE_VIEW_STORAGE_PREFIX}${this._entryId}`, JSON.stringify({
+        sortColumn: this._sortColumn,
+        sortDirection: this._sortDirection,
+        showDataType: this._showDataType,
+      }));
+    } catch (_err) { /* Keep the current view when browser storage is unavailable. */ }
+    this._render();
+    this.shadowRoot.querySelector(focusSelector)?.focus({ preventScroll: true });
   }
 
   get _entry() {
@@ -173,6 +205,8 @@ class UniversalModbusPanel extends HTMLElement {
       .entity-table::-webkit-scrollbar{height:8px}.entity-table::-webkit-scrollbar-track{background:var(--divider-color)}.entity-table::-webkit-scrollbar-thumb{background:var(--secondary-text-color);border-radius:4px}
       .entity-table table{width:max-content;min-width:100%}
       .entity-name{max-width:min(22rem,45vw);overflow-wrap:anywhere}.entity-detail{display:block;color:var(--secondary-text-color);font-size:12px}
+      .table-view{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.table-view label{display:inline-flex;align-items:center;gap:6px}.table-view input{width:auto}.profile-order[aria-pressed="true"]{box-shadow:inset 0 0 0 1px var(--primary-color)}
+      .register-access{display:flex;align-items:center;gap:6px}.entity-access{padding:1px 5px;border-radius:4px;background:var(--secondary-background-color);font-size:11px;text-decoration:none;white-space:nowrap}.entity-access.writable{background:color-mix(in srgb,var(--primary-color) 20%,var(--card-background-color))}
       .hub-error[hidden]{display:none}
       table{width:100%;border-collapse:collapse}th,td{padding:12px 16px;text-align:left;border-bottom:1px solid var(--divider-color)}th{font-weight:500;color:var(--secondary-text-color)}th.sortable{padding:0}button.sort{display:flex;align-items:center;gap:5px;width:100%;padding:12px 16px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}button.sort:hover{color:var(--primary-text-color);background:var(--secondary-background-color)}button.sort ha-icon{width:16px;height:16px}td.actions{width:128px;white-space:nowrap}.entity-icon{width:38px;text-align:center}.entity-icon ha-icon{color:var(--secondary-text-color)}.empty{text-align:center;color:var(--secondary-text-color);padding:28px}
       .icon{display:inline-flex;border:0;background:transparent;color:var(--primary-color);cursor:pointer;padding:7px;border-radius:50%;text-decoration:none}.icon:hover{background:var(--secondary-background-color)}.icon.danger{color:var(--error-color)}.entity-link{border:0;padding:0;background:transparent;color:var(--primary-color);font:inherit;text-align:left;cursor:pointer}.entity-link:hover{text-decoration:underline}ha-icon{pointer-events:none}.value-control{display:flex;align-items:center;gap:8px;min-width:120px}.value-control input[type="checkbox"]{width:auto}.value-control input[type="number"],.value-control select{min-width:90px;padding:7px}.value-control button{flex:0 0 auto}.value-unit{color:var(--secondary-text-color);white-space:nowrap}
@@ -203,6 +237,7 @@ class UniversalModbusPanel extends HTMLElement {
       platform: (entity) => entity.platform === "toggle_switch" ? "ToggleSwitch" : entity.platform,
       table: (entity) => entity.table,
       register: (entity) => Number(entity.register),
+      data_type: (entity) => entity.data_type,
       value: (entity) => this._entry.values?.[entity.key],
     };
     const getValue = values[this._sortColumn];
@@ -221,13 +256,16 @@ class UniversalModbusPanel extends HTMLElement {
   }
 
   _toggleSort(column) {
-    if (this._sortColumn === column) {
-      this._sortDirection = this._sortDirection === "asc" ? "desc" : "asc";
-    } else {
-      this._sortColumn = column;
-      this._sortDirection = "asc";
-    }
-    this._render();
+    this._sortDirection = this._sortColumn === column && this._sortDirection === "asc" ? "desc" : "asc";
+    this._sortColumn = column;
+    this._updateTableView(`.sort[data-sort="${column}"]`);
+  }
+
+  _accessLabel(entity) {
+    const writable = entity.writable === true && WRITABLE_PLATFORMS.includes(entity.platform)
+      && (entity.table === "coil" || entity.table === "holding_register");
+    const label = writable ? this._t("Read and write", "Lesen und schreiben") : this._t("Read only", "Nur lesen");
+    return `<abbr class="entity-access${writable ? " writable" : ""}" title="${label}">${writable ? "R/W" : "R"}</abbr>`;
   }
 
   _formatDateTime(value) {
@@ -377,7 +415,16 @@ class UniversalModbusPanel extends HTMLElement {
     const entry = this._entry;
     const entities = entry.profile.entities || [];
     const hubSelector = `<div class="hub-picker"><label for="hub">${this._t("Hub", "Hub")}</label><select class="hub" id="hub">${entries.map((item) => `<option value="${item.entry_id}" ${item.entry_id === this._entryId ? "selected" : ""}>${this._escape(item.title)}</option>`).join("")}</select></div>`;
-    const rows = this._sortedEntities(entities).map(({ entity, index }) => `<tr data-entity-index="${index}"><td class="entity-icon">${entity.icon ? `<ha-icon icon="${this._escape(entity.icon)}"></ha-icon>` : ""}</td><td class="entity-name">${entry.entity_ids?.[entity.key] ? `<button class="entity-link" data-entity-id="${this._escape(entry.entity_ids[entity.key])}" title="${this._escape(entry.entity_ids[entity.key])}">${this._escape(entity.name)}</button>` : this._escape(entity.name)}</td><td>${this._escape(entity.platform === "toggle_switch" ? "ToggleSwitch" : entity.platform)}</td><td>${this._escape(TABLE_LABELS[entity.table] || entity.table)}</td><td>${this._escape(entity.register)}${entity.unit_id == null ? "" : `<small class="entity-detail">Unit ${this._escape(entity.unit_id)}</small>`}</td><td class="entity-value" data-index="${index}">${this._valueControl(entity)}</td><td class="actions"><button class="icon edit" data-index="${index}" title="${this._t("Edit", "Bearbeiten")}"><ha-icon icon="mdi:pencil"></ha-icon></button><button class="icon duplicate" data-index="${index}" title="${this._t("Duplicate", "Duplizieren")}"><ha-icon icon="mdi:content-copy"></ha-icon></button><button class="icon danger delete" data-index="${index}" title="${this._t("Delete", "L\u00F6schen")}"><ha-icon icon="mdi:delete"></ha-icon></button></td></tr>`).join("");
+    const rows = this._sortedEntities(entities).map(({ entity, index }) => `<tr data-entity-index="${index}">
+      <td class="entity-icon">${entity.icon ? `<ha-icon icon="${this._escape(entity.icon)}"></ha-icon>` : ""}</td>
+      <td class="entity-name">${entry.entity_ids?.[entity.key] ? `<button class="entity-link" data-entity-id="${this._escape(entry.entity_ids[entity.key])}" title="${this._escape(entry.entity_ids[entity.key])}">${this._escape(entity.name)}</button>` : this._escape(entity.name)}</td>
+      <td>${this._escape(entity.platform === "toggle_switch" ? "ToggleSwitch" : entity.platform)}</td>
+      <td>${this._escape(TABLE_LABELS[entity.table] || entity.table)}</td>
+      <td><div class="register-access">${this._escape(entity.register)}${this._accessLabel(entity)}</div>${entity.unit_id == null ? "" : `<small class="entity-detail">Unit ${this._escape(entity.unit_id)}</small>`}</td>${this._showDataType ? `
+      <td>${this._escape(entity.data_type)}</td>` : ""}
+      <td class="entity-value" data-index="${index}">${this._valueControl(entity)}</td>
+      <td class="actions"><button class="icon edit" data-index="${index}" title="${this._t("Edit", "Bearbeiten")}"><ha-icon icon="mdi:pencil"></ha-icon></button><button class="icon duplicate" data-index="${index}" title="${this._t("Duplicate", "Duplizieren")}"><ha-icon icon="mdi:content-copy"></ha-icon></button><button class="icon danger delete" data-index="${index}" title="${this._t("Delete", "L\u00F6schen")}"><ha-icon icon="mdi:delete"></ha-icon></button></td>
+    </tr>`).join("");
     const h = entry.hub;
     const connected = entry.connected && entry.last_update_success;
     const metadata = [
@@ -391,7 +438,12 @@ class UniversalModbusPanel extends HTMLElement {
     const hubDiagnostics = `<div class="hub-diagnostics">${diagnostics.map(([label, value]) => `<div class="diagnostic"><span class="diagnostic-label">${this._escape(label)}</span><span class="diagnostic-value">${this._escape(value)}</span></div>`).join("")}</div>`;
     const deviceLink = entry.device_id ? `<a class="icon device-hub" href="/config/devices/device/${encodeURIComponent(entry.device_id)}" title="${this._t("Open device", "Ger\u00E4t \u00F6ffnen")}" aria-label="${this._t("Open device", "Ger\u00E4t \u00F6ffnen")}"><ha-icon icon="mdi:open-in-new"></ha-icon></a>` : "";
     const actions = `<div class="header-actions">${hubSelector}${deviceLink}<button class="icon import-hub" title="${this._t("Import hub", "Hub importieren")}"><ha-icon icon="mdi:upload"></ha-icon></button><button class="icon export-hub" title="${this._t("Export hub", "Hub exportieren")}"><ha-icon icon="mdi:download"></ha-icon></button><button class="icon regenerate-keys" title="${this._t("Regenerate entity keys", "Entit\u00E4ts-Keys neu generieren")}"><ha-icon icon="mdi:key-change"></ha-icon></button><button class="icon cleanup-entities" title="${this._t("Remove orphaned entities", "Entit\u00E4ts-Leichen entfernen")}"><ha-icon icon="mdi:broom"></ha-icon></button><button class="icon add-hub" title="${this._t("Add hub", "Hub hinzuf\u00FCgen")}"><ha-icon icon="mdi:plus"></ha-icon></button><button class="icon edit-hub" title="${this._t("Edit hub", "Hub bearbeiten")}"><ha-icon icon="mdi:pencil"></ha-icon></button><button class="icon danger delete-hub" title="${this._t("Delete hub", "Hub l\u00F6schen")}"><ha-icon icon="mdi:delete"></ha-icon></button><input type="file" class="hub-file" accept="application/json,.json" hidden></div>`;
-    this.shadowRoot.innerHTML = `<div class="page">${this._header(actions)}<div class="hub-card card"><div class="hub-main"><div class="hub-summary"><strong class="hub-title">${this._escape(entry.title)}</strong>${hubMetadata}<span class="hub-connection">${this._escape(h.host)}:${h.port} \u00B7 Unit ${h.slave} \u00B7 ${h.scan_interval}s</span></div><div class="hub-health"><span class="status ${connected ? "connected" : ""}">${connected ? this._t("Connected", "Verbunden") : this._t("Disconnected", "Nicht verbunden")}</span>${hubDiagnostics}</div></div></div><div class="toolbar"><button class="button primary add">${this._t("Add entity", "Entit\u00E4t hinzuf\u00FCgen")}</button><button class="button secondary refresh">${this._t("Refresh values", "Werte aktualisieren")}</button></div><div class="card entity-table" data-entry-id="${this._escape(this._entryId)}" role="region" aria-label="${this._t("Entities", "Entit\u00E4ten")}" tabindex="0"><table><thead><tr><th></th>${this._sortHeader("name", this._t("Name", "Name"))}${this._sortHeader("platform", this._t("Type", "Typ"))}${this._sortHeader("table", this._t("Area", "Bereich"))}${this._sortHeader("register", this._t("Register", "Register"))}${this._sortHeader("value", this._t("Current value", "Aktueller Wert"))}<th></th></tr></thead><tbody>${rows}</tbody></table></div></div>${this._styles()}`;
+    const tableView = `<div class="table-view">
+      <button type="button" class="button secondary profile-order" aria-pressed="${this._sortColumn === null}">${this._t("Profile order", "Reihenfolge im Profil")}</button>
+      <label><input id="show-data-type" type="checkbox" ${this._showDataType ? "checked" : ""}>${this._t("Show data type", "Datentyp anzeigen")}</label>
+    </div>`;
+    const dataTypeHeader = this._showDataType ? this._sortHeader("data_type", this._t("Data type", "Datentyp")) : "";
+    this.shadowRoot.innerHTML = `<div class="page">${this._header(actions)}<div class="hub-card card"><div class="hub-main"><div class="hub-summary"><strong class="hub-title">${this._escape(entry.title)}</strong>${hubMetadata}<span class="hub-connection">${this._escape(h.host)}:${h.port} \u00B7 Unit ${h.slave} \u00B7 ${h.scan_interval}s</span></div><div class="hub-health"><span class="status ${connected ? "connected" : ""}">${connected ? this._t("Connected", "Verbunden") : this._t("Disconnected", "Nicht verbunden")}</span>${hubDiagnostics}</div></div></div><div class="toolbar"><button class="button primary add">${this._t("Add entity", "Entit\u00E4t hinzuf\u00FCgen")}</button><button class="button secondary refresh">${this._t("Refresh values", "Werte aktualisieren")}</button>${tableView}</div><div class="card entity-table" data-entry-id="${this._escape(this._entryId)}" role="region" aria-label="${this._t("Entities", "Entit\u00E4ten")}" tabindex="0"><table><thead><tr><th></th>${this._sortHeader("name", this._t("Name", "Name"))}${this._sortHeader("platform", this._t("Type", "Typ"))}${this._sortHeader("table", this._t("Area", "Bereich"))}${this._sortHeader("register", this._t("Register", "Register"))}${dataTypeHeader}${this._sortHeader("value", this._t("Current value", "Aktueller Wert"))}<th></th></tr></thead><tbody>${rows}</tbody></table></div></div>${this._styles()}`;
     const entityTable = this.shadowRoot.querySelector(".entity-table");
     this._renderedValueTokens = new Map(entities.map((entity, index) => [index, this._valueToken(entity)]));
     entityTable.scrollLeft = this._tableScrollLeft;
@@ -410,6 +462,20 @@ class UniversalModbusPanel extends HTMLElement {
     this.shadowRoot.querySelector(".hub-file").addEventListener("change", (event) => this._importHub(event.target.files[0], event.target));
     this.shadowRoot.querySelector(".add").addEventListener("click", () => this._openEditor());
     this.shadowRoot.querySelector(".refresh").addEventListener("click", () => this._refresh());
+    this.shadowRoot.querySelector(".profile-order").addEventListener("click", () => {
+      if (this._sortColumn === null) return;
+      this._sortColumn = null;
+      this._sortDirection = "asc";
+      this._updateTableView(".profile-order");
+    });
+    this.shadowRoot.querySelector("#show-data-type").addEventListener("change", (event) => {
+      this._showDataType = event.target.checked;
+      if (!this._showDataType && this._sortColumn === "data_type") {
+        this._sortColumn = null;
+        this._sortDirection = "asc";
+      }
+      this._updateTableView("#show-data-type");
+    });
     this.shadowRoot.querySelectorAll(".sort").forEach((button) => button.addEventListener("click", () => this._toggleSort(button.dataset.sort)));
     this.shadowRoot.querySelectorAll(".entity-link").forEach((button) => button.addEventListener("click", () => {
       this.dispatchEvent(new CustomEvent("hass-more-info", {
@@ -727,7 +793,7 @@ class UniversalModbusPanel extends HTMLElement {
     const unitField = analog && ["sensor", "number"].includes(d.platform) && !(d.platform === "sensor" && hasOptions)
       ? `<div class="field"><label for="unit">${this._t("Unit", "Einheit")}</label><input id="unit" name="unit" list="ha-units" value="${this._escape(d.unit || "")}" placeholder="${this._t("Select or enter a unit", "Einheit ausw\u00e4hlen oder eingeben")}"><datalist id="ha-units">${units}</datalist></div>`
       : "";
-    const readOnlyPlatform = ["switch", "toggle_switch", "button", "number", "select"].includes(d.platform);
+    const readOnlyPlatform = WRITABLE_PLATFORMS.includes(d.platform);
     const readOnly = readOnlyPlatform && d.writable === false;
     const readOnlyField = readOnlyPlatform ? this._checkbox("read_only", "Read Only", readOnly) : "";
     const writeModeField = readOnlyPlatform ? this._writeModeSelect() : "";
@@ -773,7 +839,7 @@ class UniversalModbusPanel extends HTMLElement {
     if (coilSensor && data.device_class === "enum") data.device_class = null;
     data.device_class ||= null; data.state_class = data.platform === "sensor" ? (data.state_class || null) : null;
     data.unit ||= null; data.icon ||= null; data.display_precision = data.display_precision === "" || data.display_precision === null || data.display_precision === undefined ? null : Number.parseInt(data.display_precision, 10); if (!["sensor", "number"].includes(data.platform) || data.data_type === "bool") data.display_precision = null; data.pulse_ms = ["toggle_switch", "button"].includes(data.platform) ? (data.pulse_ms || null) : null;
-    data.writable = ["switch", "toggle_switch", "button", "number", "select"].includes(data.platform) && data.read_only !== "on";
+    data.writable = WRITABLE_PLATFORMS.includes(data.platform) && data.read_only !== "on";
     if (!["coil", "holding_register"].includes(data.table)) data.write_mode = "auto";
     data.advanced_calculation = data.advanced_calculation === "on";
     delete data.read_only;

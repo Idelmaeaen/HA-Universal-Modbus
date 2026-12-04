@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1 - 2026-12-04
+
+### Added
+
+- The editor remembers the sort column and direction for each hub in the
+  browser. **Profile order** restores the order defined in the device profile.
+  [#6](https://github.com/Idelmaeaen/HA-Universal-Modbus/issues/6)
+- **Show data type** adds an optional sortable column. Register addresses now
+  show **R** for read-only access or **R/W** for read and write access.
+  [#6](https://github.com/Idelmaeaen/HA-Universal-Modbus/issues/6)
+
 ## 1.5.0 - 2026-12-04
 
 ### Added

@@ -123,6 +123,12 @@ format.
 Use **Add entity** above the table. Long entity names wrap, and live value and
 diagnostic updates preserve the table while you scroll.
 
+Click a column heading to sort, and click it again to reverse the order. Use
+**Profile order** to restore the default order from the device profile. Turn on
+**Show data type** to add a sortable data type column. The browser remembers the
+sort and column visibility for each hub. Next to a register address, **R** marks
+read-only access and **R/W** marks read and write access.
+
 ### Screenshots
 
 The screenshots show a gateway with a pump and an energy meter.

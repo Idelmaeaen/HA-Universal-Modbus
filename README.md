@@ -84,6 +84,7 @@ Restart Home Assistant afterward.
    | Unit ID | Default Modbus unit/slave ID (`0` to `255`) | `1` |
    | Scan interval | Default polling interval in seconds | `5` |
    | Timeout | Connection timeout in seconds | `3` |
+   | Minimum pause between requests | Milliseconds from the end of one request to the start of the next on this hub | `0` |
 
 Use a port from `1` to `65535` and positive whole seconds for the scan interval
 and timeout. Each combination of host, port, and default Unit ID identifies a
@@ -194,8 +195,29 @@ requested count; a separate read mode is therefore not required.
   Writes reverse this calculation before encoding.
 - Byte order controls the bytes inside each register. Word order controls the
   registers of a multi-register value. Both settings apply to the complete hub.
-- Enum sensors can map raw values to text. Select options map displayed labels
-  to integer values.
+- Enum sensors can map raw values to text.
+
+### Select options as JSON
+
+For a device with a mode stored in a 16-bit holding register, add a `select`
+entity. Set **Area** to **0x03 Read Holding Registers**, enter the register's
+zero-based address and choose `uint16`. Use a scale of `1` and an offset of `0`
+for the mode codes. Paste the mapping below into **Properties → Options as JSON**.
+
+```json
+{
+  "Normal": 0,
+  "Stufe 1": 1,
+  "Stufe 2": 2,
+  "Stufe 3": 3,
+  "Stufe 4": 4
+}
+```
+
+When the register reads `2`, Home Assistant displays **Stufe 2**. Choosing
+**Stufe 3** writes `3` to the configured register. Use the codes from your
+device's register map. If each stage has an adjustable percentage, use a
+separate sensor for the percentage so the select labels stay stable.
 
 ### Write modes
 
@@ -229,6 +251,13 @@ For ordinary writes without immediate confirmation, the acknowledgement
 updates the entity with the requested value. Scheduled polling continues on
 the configured interval. A pulse with a separate feedback register and
 confirmation disabled leaves the feedback state to the next scheduled poll.
+
+For devices that need time after every read or write, set **Minimum pause between
+requests (ms)** under **Edit hub → Communication**. For example, enter `2100`
+for a 2.1-second pause. The setting also applies between polling batches and
+before write feedback. Use `0` to disable the pause. With a pause configured,
+the client makes one attempt per request. Polling still retries failed batch
+reads as individual reads, with the same pause between them.
 
 ### Advanced calculations
 

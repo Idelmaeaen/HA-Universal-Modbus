@@ -25,10 +25,12 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_ENTITIES,
+    CONF_REQUEST_DELAY_MS,
     CONF_SCAN_INTERVAL,
     CONF_SLAVE,
     CONF_TIMEOUT,
     DEFAULT_PORT,
+    DEFAULT_REQUEST_DELAY_MS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SLAVE,
     DEFAULT_TIMEOUT,
@@ -61,6 +63,9 @@ HUB_SCHEMA = vol.Schema(
         ),
         vol.Required(CONF_TIMEOUT, default=DEFAULT_TIMEOUT): vol.All(
             int, vol.Range(min=1)
+        ),
+        vol.Required(CONF_REQUEST_DELAY_MS, default=DEFAULT_REQUEST_DELAY_MS): vol.All(
+            int, vol.Range(min=0)
         ),
     }
 )

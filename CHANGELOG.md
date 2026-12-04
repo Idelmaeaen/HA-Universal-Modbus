@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.0 - 2026-12-04
+
+### Added
+
+- Hubs can enforce a minimum pause in milliseconds between Modbus requests,
+  including polling and write feedback. The default is `0`. Enter `2100` for
+  a 2.1-second pause. While a pause is active, the client makes one attempt per
+  request and polling still retries failed batches as individual reads.
+  [#11](https://github.com/Idelmaeaen/HA-Universal-Modbus/issues/11)
+
+### Documentation
+
+- The README now includes a copyable JSON mapping for select entities and shows
+  how labels correspond to register values.
+  [#12](https://github.com/Idelmaeaen/HA-Universal-Modbus/issues/12)
+
 ## 1.4.0 - 2026-11-21
 
 ### Added

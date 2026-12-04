@@ -8,11 +8,13 @@ PLATFORMS = ["sensor", "binary_sensor", "switch", "button", "number", "select"]
 CONF_ENTITIES = "entities"
 CONF_PROFILE_NAME = "profile_name"
 CONF_PROFILE_JSON = "profile_json"
+CONF_REQUEST_DELAY_MS = "request_delay_ms"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_SLAVE = "slave"
 CONF_TIMEOUT = "timeout"
 
 DEFAULT_PORT = 502
+DEFAULT_REQUEST_DELAY_MS = 0
 DEFAULT_SCAN_INTERVAL = 5
 DEFAULT_SLAVE = 1
 DEFAULT_TIMEOUT = 3

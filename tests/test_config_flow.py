@@ -251,6 +251,20 @@ def test_hub_unit_id_255_is_accepted_in_both_setup_paths() -> None:
             validate({**hub, "slave": 256})
 
 
+def test_hub_request_delay_defaults_to_zero_in_both_setup_paths() -> None:
+    flow = UniversalModbusConfigFlow()
+    flow.async_show_form = lambda **kwargs: kwargs
+    schema = asyncio.run(flow.async_step_user())["data_schema"]
+    hub = {"name": "Boiler", "host": "192.0.2.1"}
+
+    for validate in (schema, HUB_SCHEMA):
+        assert validate(hub)["request_delay_ms"] == 0
+        assert validate({**hub, "request_delay_ms": 2100})["request_delay_ms"] == 2100
+        for invalid_delay in (-1, 2.1):
+            with pytest.raises(vol.Invalid):
+                validate({**hub, "request_delay_ms": invalid_delay})
+
+
 def test_entity_polling_overrides_round_trip_and_can_be_cleared() -> None:
     values = _entity_input(unit_id=0, scan_interval=60)
     flow = _flow()

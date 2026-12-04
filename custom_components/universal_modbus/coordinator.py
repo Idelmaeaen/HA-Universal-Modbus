@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
 from threading import Lock
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -25,9 +26,11 @@ from .codec import (
 )
 from .const import (
     CONF_ENTITIES,
+    CONF_REQUEST_DELAY_MS,
     CONF_SCAN_INTERVAL,
     CONF_SLAVE,
     CONF_TIMEOUT,
+    DEFAULT_REQUEST_DELAY_MS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SLAVE,
     DEFAULT_TIMEOUT,
@@ -81,10 +84,17 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._scan_interval = int(
             entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         )
+        self._request_delay = (
+            entry.data.get(CONF_REQUEST_DELAY_MS, DEFAULT_REQUEST_DELAY_MS) / 1000
+        )
+        self._next_request_at = perf_counter()
+        # Client-side retries would bypass the delay between requests.
+        client_options = {"retries": 0} if self._request_delay else {}
         self._client = ModbusTcpClient(
             host=entry.data[CONF_HOST],
             port=int(entry.data.get(CONF_PORT, 502)),
             timeout=float(entry.data.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)),
+            **client_options,
         )
         self._device_id_parameter = modbus_device_parameter(
             self._client.read_holding_registers
@@ -283,28 +293,35 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             details.append(f"{definition.name} ({item.table}:{item.register}): {error}")
         return "; ".join(details)
 
+    def _request(self, operation: Callable[..., Any], *args, **kwargs) -> Any:
+        """Send one request in the executor while holding the client lock."""
+        if not self._request_delay:
+            return operation(*args, **kwargs)
+        remaining = self._next_request_at - perf_counter()
+        if remaining > 0:
+            sleep(remaining)
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            self._next_request_at = perf_counter() + self._request_delay
+
     def _read_batch(self, batch: _ReadBatch) -> list[int]:
         """Read one batch and normalize registers or bits to integers."""
-        device = {self._device_id_parameter: batch.unit_id}
         if batch.table == "coil":
-            response = self._client.read_coils(
-                batch.register, count=batch.count, **device
-            )
+            read = self._client.read_coils
         elif batch.table == "discrete_input":
-            response = self._client.read_discrete_inputs(
-                batch.register, count=batch.count, **device
-            )
+            read = self._client.read_discrete_inputs
         elif batch.table == "holding_register":
-            response = self._client.read_holding_registers(
-                batch.register, count=batch.count, **device
-            )
+            read = self._client.read_holding_registers
         elif batch.table == "input_register":
-            response = self._client.read_input_registers(
-                batch.register, count=batch.count, **device
-            )
+            read = self._client.read_input_registers
         else:
             raise ValueError(f"Unsupported Modbus table: {batch.table}")
 
+        response = self._request(
+            read, batch.register, count=batch.count,
+            **{self._device_id_parameter: batch.unit_id},
+        )
         if response.isError():
             raise RuntimeError(
                 f"Modbus read error at {batch.table}:{batch.register} "
@@ -378,30 +395,27 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if definition.advanced_calculation:
                         value = apply_write_formula(value, definition)
                     if definition.write_mode == "multiple":
-                        response = self._client.write_coils(
-                            definition.register, [bool(value)], **device
-                        )
+                        write = self._client.write_coils
+                        payload = [bool(value)]
                     else:
-                        response = self._client.write_coil(
-                            definition.register, bool(value), **device
-                        )
+                        write = self._client.write_coil
+                        payload = bool(value)
                 elif definition.table == "holding_register":
                     registers = encode_registers(value, definition)
                     if definition.write_mode == "single" or (
                         definition.write_mode == "auto" and len(registers) == 1
                     ):
-                        response = self._client.write_register(
-                            definition.register, registers[0], **device
-                        )
+                        write = self._client.write_register
+                        payload = registers[0]
                     else:
-                        response = self._client.write_registers(
-                            definition.register, registers, **device
-                        )
+                        write = self._client.write_registers
+                        payload = registers
                 else:
                     raise ValueError(
                         f"Table {definition.table} is read-only and cannot be written"
                     )
 
+                response = self._request(write, definition.register, payload, **device)
                 if response.isError():
                     raise RuntimeError(
                         f"Modbus write error for {definition.key} at "

@@ -14,6 +14,7 @@ pymodbus = sys.modules.setdefault("pymodbus", SimpleNamespace())
 pymodbus_client = sys.modules.setdefault("pymodbus.client", SimpleNamespace())
 pymodbus_client.ModbusTcpClient = object
 
+from custom_components.universal_modbus import coordinator as coordinator_module  # noqa: E402
 from custom_components.universal_modbus.coordinator import (  # noqa: E402
     UniversalModbusCoordinator,
     _ReadBatch,
@@ -112,6 +113,7 @@ def _write_coordinator() -> UniversalModbusCoordinator:
     coordinator._client = _WriteClient()
     coordinator._slave = 10
     coordinator._device_id_parameter = "device_id"
+    coordinator._request_delay = 0
     coordinator._ensure_connected = MethodType(lambda self: None, coordinator)
     return coordinator
 
@@ -203,6 +205,53 @@ def test_polling_batches_use_unit_ids_and_independent_intervals() -> None:
         assert coordinator.update_interval.total_seconds() == 2
 
     asyncio.run(poll())
+
+
+def test_hub_pause_applies_to_polling_retries_writes_and_feedback(monkeypatch) -> None:
+    command = _coil(
+        "command", "Command", 19, platform="switch", writable=True,
+        feedback_table="coil", feedback_register=10,
+    )
+    coordinator = _polling_coordinator([command, _coil("other", "Other", 11)])
+    coordinator._request_delay = 2.1
+    coordinator._next_request_at = 0.0
+    current_time = 0.0
+    request_times = []
+
+    def advance(seconds):
+        nonlocal current_time
+        current_time += seconds
+
+    read_coils = coordinator._client.read_coils
+
+    def read(address, *, count, device_id):
+        request_times.append(current_time)
+        advance(0.25)
+        if count > 1:
+            raise RuntimeError("IllegalAddress")
+        return read_coils(address, count=count, device_id=device_id)
+
+    write_coil = coordinator._client.write_coil
+
+    def write(*args, **kwargs):
+        request_times.append(current_time)
+        advance(0.25)
+        return write_coil(*args, **kwargs)
+
+    monkeypatch.setattr(coordinator_module, "perf_counter", lambda: current_time)
+    monkeypatch.setattr(coordinator_module, "sleep", advance)
+    monkeypatch.setattr(coordinator._client, "read_coils", read)
+    monkeypatch.setattr(coordinator._client, "write_coil", write)
+
+    async def poll_and_write():
+        coordinator.data = await coordinator._async_update_data()
+        advance(3)
+        await coordinator.async_write_value(command, True)
+
+    asyncio.run(poll_and_write())
+
+    assert request_times == pytest.approx([0, 2.35, 4.7, 7.95, 10.3])
+    assert coordinator.data == {"command": False, "other": False}
 
 
 @pytest.mark.parametrize("confirmation", [True, False])

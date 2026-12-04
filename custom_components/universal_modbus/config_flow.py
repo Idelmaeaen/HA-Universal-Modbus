@@ -18,10 +18,12 @@ from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
 from .const import (
     CONF_ENTITIES,
     CONF_PROFILE_JSON,
+    CONF_REQUEST_DELAY_MS,
     CONF_SCAN_INTERVAL,
     CONF_SLAVE,
     CONF_TIMEOUT,
     DEFAULT_PORT,
+    DEFAULT_REQUEST_DELAY_MS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SLAVE,
     DEFAULT_TIMEOUT,
@@ -101,6 +103,9 @@ class UniversalModbusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_SLAVE, default=DEFAULT_SLAVE): vol.All(int, vol.Range(min=0, max=MAX_UNIT_ID)),
                     vol.Required(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(int, vol.Range(min=1)),
                     vol.Required(CONF_TIMEOUT, default=DEFAULT_TIMEOUT): vol.All(int, vol.Range(min=1)),
+                    vol.Required(CONF_REQUEST_DELAY_MS, default=DEFAULT_REQUEST_DELAY_MS): vol.All(
+                        int, vol.Range(min=0)
+                    ),
                 }
             ),
         )

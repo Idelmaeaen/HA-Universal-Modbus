@@ -10,7 +10,8 @@
           "port": "Port",
           "slave": "Unit-ID",
           "scan_interval": "Abfrageintervall",
-          "timeout": "Zeitüberschreitung"
+          "timeout": "Zeitüberschreitung",
+          "request_delay_ms": "Mindestpause zwischen Anfragen (ms)"
         }
       }
     }

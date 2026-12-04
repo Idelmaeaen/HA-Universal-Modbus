@@ -506,10 +506,47 @@ class UniversalModbusPanel extends HTMLElement {
     const field = (name, label, value, type = "text", extra = "") => `<div class="field"><label>${label}</label><input name="${name}" type="${type}" value="${this._escape(value)}" ${extra}></div>`;
     const secondsField = (name, label, value) => `<div class="field"><label>${label}</label><div class="input-unit"><input name="${name}" type="number" value="${this._escape(value)}" min="1" inputmode="numeric"><span>s</span></div></div>`;
     const order = (name, label, value) => `<div class="field"><label>${label}</label><select name="${name}"><option value="big" ${value === "big" ? "selected" : ""}>Big-Endian</option><option value="little" ${value === "little" ? "selected" : ""}>Little-Endian</option></select></div>`;
-    dialog.innerHTML = `<div class="dialog"><h2>${entry ? this._t("Edit hub", "Hub bearbeiten") : this._t("Add hub", "Hub hinzuf\u00FCgen")}</h2><form><div class="grid">${field("name", this._t("Hub name", "Hub-Name"), hub.name || entry?.title || "", "text", "required")}${field("manufacturer", this._t("Manufacturer", "Hersteller"), profile.manufacturer)}${field("model", this._t("Model", "Modell"), profile.model)}${field("description", this._t("Description", "Beschreibung"), profile.description)}<section class="group"><h3 class="group-title">${this._t("Communication", "Kommunikation")}</h3><div class="group-grid">${field("host", "Host", hub.host, "text", "required")}${field("port", "Port", hub.port, "number", 'min="1" max="65535"')}${field("slave", "Unit ID", hub.slave, "number", `min="0" max="${MAX_UNIT_ID}"`)}${secondsField("scan_interval", this._t("Scan interval", "Abfrageintervall"), hub.scan_interval)}${secondsField("timeout", this._t("Timeout", "Zeit\u00FCberschreitung"), hub.timeout)}${order("byte_order", this._t("Byte order", "Byte-Reihenfolge"), profile.defaults?.byte_order)}${order("word_order", this._t("Word order", "Wort-Reihenfolge"), profile.defaults?.word_order)}</div></section></div><div class="buttons"><button type="button" class="button secondary cancel">${this._t("Cancel", "Abbrechen")}</button><button class="button primary">${this._t("Save", "Speichern")}</button></div></form></div>`;
+    dialog.innerHTML = `<div class="dialog"><h2>${entry ? this._t("Edit hub", "Hub bearbeiten") : this._t("Add hub", "Hub hinzuf\u00FCgen")}</h2><form><div class="grid">${field("name", this._t("Hub name", "Hub-Name"), hub.name || entry?.title || "", "text", "required")}${field("manufacturer", this._t("Manufacturer", "Hersteller"), profile.manufacturer)}${field("model", this._t("Model", "Modell"), profile.model)}${field("description", this._t("Description", "Beschreibung"), profile.description)}<section class="group"><h3 class="group-title">${this._t("Communication", "Kommunikation")}</h3><div class="group-grid">${field("host", "Host", hub.host, "text", "required")}${field("port", "Port", hub.port, "number", 'min="1" max="65535"')}${field("slave", "Unit ID", hub.slave, "number", `min="0" max="${MAX_UNIT_ID}"`)}${secondsField("scan_interval", this._t("Scan interval", "Abfrageintervall"), hub.scan_interval)}${secondsField("timeout", this._t("Timeout", "Zeit\u00FCberschreitung"), hub.timeout)}${field("request_delay_ms", this._t("Minimum pause between requests (ms)", "Mindestpause zwischen Anfragen (ms)"), hub.request_delay_ms ?? 0, "number", 'min="0" inputmode="numeric"')}${order("byte_order", this._t("Byte order", "Byte-Reihenfolge"), profile.defaults?.byte_order)}${order("word_order", this._t("Word order", "Wort-Reihenfolge"), profile.defaults?.word_order)}</div></section></div><div class="buttons"><button type="button" class="button secondary cancel">${this._t("Cancel", "Abbrechen")}</button><button class="button primary">${this._t("Save", "Speichern")}</button></div></form></div>`;
     this.shadowRoot.appendChild(dialog);
     dialog.querySelector(".cancel").addEventListener("click", () => dialog.remove());
-    dialog.querySelector("form").addEventListener("submit", async (event) => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.target)); ["port", "slave", "scan_interval", "timeout"].forEach((key) => values[key] = Number(values[key])); const nextProfile = structuredClone(profile); Object.assign(nextProfile, { name: values.name, manufacturer: values.manufacturer, model: values.model, description: values.description }); nextProfile.defaults = { ...(nextProfile.defaults || {}), byte_order: values.byte_order, word_order: values.word_order }; const nextHub = { name: values.name, host: values.host, port: values.port, slave: values.slave, scan_interval: values.scan_interval, timeout: values.timeout }; try { const result = await this._hass.connection.sendMessagePromise({ type: "universal_modbus/hub/save", entry_id: entryId || undefined, hub: nextHub, profile: nextProfile }); this._setEntryId(result.entry_id); dialog.remove(); await this._refresh(); } catch (err) { alert(err.message || String(err)); } });
+    dialog.querySelector("form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const values = Object.fromEntries(new FormData(event.target));
+      const nextProfile = structuredClone(profile);
+      Object.assign(nextProfile, {
+        name: values.name,
+        manufacturer: values.manufacturer,
+        model: values.model,
+        description: values.description,
+      });
+      nextProfile.defaults = {
+        ...(nextProfile.defaults || {}),
+        byte_order: values.byte_order,
+        word_order: values.word_order,
+      };
+      const nextHub = {
+        name: values.name,
+        host: values.host,
+        port: Number(values.port),
+        slave: Number(values.slave),
+        scan_interval: Number(values.scan_interval),
+        timeout: Number(values.timeout),
+        request_delay_ms: Number(values.request_delay_ms),
+      };
+      try {
+        const result = await this._hass.connection.sendMessagePromise({
+          type: "universal_modbus/hub/save",
+          entry_id: entryId || undefined,
+          hub: nextHub,
+          profile: nextProfile,
+        });
+        this._setEntryId(result.entry_id);
+        dialog.remove();
+        await this._refresh();
+      } catch (err) {
+        alert(err.message || String(err));
+      }
+    });
   }
 
   async _deleteHub() {
@@ -550,7 +587,15 @@ class UniversalModbusPanel extends HTMLElement {
   }
 
   _openHubImportEditor(data) {
-    const hub = { name: data.hub.name || data.profile.name || "", host: data.hub.host || "", port: data.hub.port || 502, slave: data.hub.slave ?? 1, scan_interval: data.hub.scan_interval || 5, timeout: data.hub.timeout || 3 };
+    const hub = {
+      name: data.hub.name || data.profile.name || "",
+      host: data.hub.host || "",
+      port: data.hub.port || 502,
+      slave: data.hub.slave ?? 1,
+      scan_interval: data.hub.scan_interval || 5,
+      timeout: data.hub.timeout || 3,
+      request_delay_ms: data.hub.request_delay_ms ?? 0,
+    };
     const profile = data.profile;
     const dialog = document.createElement("div"); dialog.className = "modal-backdrop";
     const field = (name, label, value, type = "text", extra = "") => `<div class="field"><label>${label}</label><input name="${name}" type="${type}" value="${this._escape(value)}" ${extra}></div>`;

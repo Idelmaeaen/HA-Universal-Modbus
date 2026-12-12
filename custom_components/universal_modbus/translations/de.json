@@ -231,6 +231,7 @@
     "error": {
       "invalid_profile": "Das Profil ist ungültig oder verwendet eine nicht unterstützte Schemaversion.",
       "invalid_entity": "Die Entitätsdefinition ist ungültig. Prüfe plattformspezifische Werte und JSON-Optionen.",
+      "invalid_string_type": "Der Datentyp string ist nur für Sensoren mit 0x04 Read Input Registers verfügbar.",
       "duplicate_key": "Dieser eindeutige Schlüssel wird bereits verwendet."
     },
     "abort": {

@@ -23,7 +23,6 @@ class UniversalModbusNumber(UniversalModbusEntity, NumberEntity):
         self._attr_native_step = definition.step
         self._attr_native_unit_of_measurement = definition.unit
         self._attr_device_class = definition.device_class
-        self._attr_suggested_display_precision = definition.display_precision
 
     @property
     def native_value(self):

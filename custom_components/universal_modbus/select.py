@@ -22,11 +22,19 @@ class UniversalModbusSelect(UniversalModbusEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        value = self.coordinator.data.get(self.definition.key)
+        value = (self.coordinator.data or {}).get(self.definition.key)
         for option, raw_value in self.definition.options.items():
             if raw_value == value:
                 return option
         return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, int | float] | None:
+        """Expose the decoded Modbus value before option lookup."""
+        if not self.available:
+            return None
+        value = self.coordinator.data[self.definition.key]
+        return {"raw_value": value} if value is not None else None
 
     async def async_select_option(self, option: str) -> None:
         if not self.definition.writable:

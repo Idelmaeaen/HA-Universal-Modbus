@@ -18,7 +18,7 @@ Universal Modbus is developed and maintained by **Edelmann Electronics**.
 - Write coils and holding registers
 - Create `sensor`, `binary_sensor`, `switch`, `button`, `number`, and `select`
   entities, including pulsed ToggleSwitch entities
-- Decode `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, and `float32` values
+- Decode `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float32`, and `string` values
 - Configure scaling, offsets, byte order, and word order
 - Use safe per-entity read and write formulas for advanced calculations
 - Read a separate feedback register immediately to confirm a write
@@ -97,7 +97,7 @@ configured reads fail, Home Assistant retries loading the integration.
 
 Open **Universal Modbus** in the Home Assistant sidebar. From there you can:
 
-- Add, edit, select, and delete hubs
+- Add, edit, select, disable, and delete hubs
 - Configure connection details and device metadata
 - Add, duplicate, edit, and delete entities
 - Sort entities and open their Home Assistant entity pages
@@ -110,6 +110,12 @@ Open **Universal Modbus** in the Home Assistant sidebar. From there you can:
 
 **Settings > Devices & services > Universal Modbus > Configure** links to this
 editor.
+
+Use **Disable hub** next to the selected hub's connection status to stop
+Modbus communication while keeping its settings and entities in the profile.
+Use **Enable hub** to resume communication. If all hubs are disabled when Home
+Assistant starts, enable one under **Settings > Devices & services > Universal
+Modbus** to restore the sidebar panel.
 
 The upload and download buttons import or export a complete hub as JSON.
 Exports omit the host and exporter identity. Enter the host when importing.
@@ -155,6 +161,10 @@ area, and data type. The most important settings are:
 - Minimum, maximum, and step for numbers
 - Value mappings for enum sensors and selects
 
+**Displayed decimal places** applies to numeric values in the Universal Modbus
+panel and to sensors in Home Assistant. For number entities, Home Assistant
+controls the formatting of its own controls.
+
 ### Unit IDs and scan intervals
 
 Set the Unit ID and scan interval in the **Modbus** section of the entity
@@ -182,8 +192,8 @@ history, dashboards, and automations.
 | --- | --- | --- | --- |
 | Coil | `0x01 Read Coils` | Read/write | `bool` |
 | Discrete input | `0x02 Read Discrete Inputs` | Read-only | `bool` |
-| Holding register | `0x03 Read Holding Registers` | Read/write | All supported types |
-| Input register | `0x04 Read Input Registers` | Read-only | All supported types |
+| Holding register | `0x03 Read Holding Registers` | Read/write | `bool` and numeric types |
+| Input register | `0x04 Read Input Registers` | Read-only | `bool`, numeric types, and `string` (sensor only) |
 
 The register-area selectors show these Modbus function names so they can be
 matched directly with the terminology used in device documentation. Functions
@@ -192,6 +202,12 @@ requested count; a separate read mode is therefore not required.
 
 `bool`, `int16`, and `uint16` use one bit or register. `int32`, `uint32`, and
 `float32` use two registers. `int64` and `uint64` use four registers.
+
+For a text sensor, select `string` and set **Register count** (`count` in a
+JSON profile) to the number of consecutive input registers that hold the
+text. Each register carries two bytes, and the count can be 1–125. The
+integration applies the configured byte and word order, removes leading and
+trailing null bytes, and decodes the text as UTF-8, which includes ASCII.
 
 ### Addressing and conversion
 
@@ -220,10 +236,11 @@ for the mode codes. Paste the mapping below into **Properties → Options as JSO
 }
 ```
 
-When the register reads `2`, Home Assistant displays **Stufe 2**. Choosing
-**Stufe 3** writes `3` to the configured register. Use the codes from your
-device's register map. If each stage has an adjustable percentage, use a
-separate sensor for the percentage so the select labels stay stable.
+When the register reads `2`, Home Assistant displays **Stufe 2** and the
+entity's `raw_value` attribute contains `2`. Choosing **Stufe 3** writes `3`
+to the configured register. Use the codes from your device's register map. If
+each stage has an adjustable percentage, use a separate sensor for the
+percentage so the select labels stay stable.
 
 ### Write modes
 

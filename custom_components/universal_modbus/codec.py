@@ -26,7 +26,7 @@ def required_registers(data_type: str) -> int:
 
 
 def decode_registers(registers: list[int], definition: ModbusEntityDefinition) -> Any:
-    """Decode registers and apply scale and offset."""
+    """Decode registers and apply any configured numeric conversion."""
     if definition.data_type == "bool":
         raw = bool(registers[0])
         if definition.advanced_calculation:
@@ -39,7 +39,7 @@ def decode_registers(registers: list[int], definition: ModbusEntityDefinition) -
             )
         return raw
 
-    count = required_registers(definition.data_type)
+    count = definition.count if definition.data_type == "string" else required_registers(definition.data_type)
     if len(registers) < count:
         raise ValueError(f"Not enough registers for {definition.data_type}")
 
@@ -49,6 +49,9 @@ def decode_registers(registers: list[int], definition: ModbusEntityDefinition) -
 
     byte_order = "big" if definition.byte_order == "big" else "little"
     payload = b"".join(word.to_bytes(2, byteorder=byte_order, signed=False) for word in words)
+    if definition.data_type == "string":
+        return payload.strip(b"\x00").decode("utf-8")
+
     prefix = ">" if definition.byte_order == "big" else "<"
     raw = struct.unpack(prefix + _FORMATS[definition.data_type], payload)[0]
     if definition.advanced_calculation:

@@ -231,6 +231,7 @@
     "error": {
       "invalid_profile": "The profile is invalid or uses an unsupported schema version.",
       "invalid_entity": "The entity definition is invalid. Check platform-specific values and JSON options.",
+      "invalid_string_type": "The string data type requires a sensor on 0x04 Read Input Registers.",
       "duplicate_key": "This unique key is already in use."
     },
     "abort": {

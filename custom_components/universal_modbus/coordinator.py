@@ -35,13 +35,13 @@ from .const import (
     DEFAULT_SLAVE,
     DEFAULT_TIMEOUT,
     DOMAIN,
+    MAX_REGISTER_READ,
 )
 from .helpers import modbus_device_parameter
 from .models import ModbusEntityDefinition
 
 _LOGGER = logging.getLogger(__name__)
 
-_MAX_REGISTER_READ = 125
 _MAX_BIT_READ = 2000
 
 
@@ -101,6 +101,8 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._client_lock = Lock()
         self._operation_lock = asyncio.Lock()
+        self._closing = False
+        self._active_pulses: set[asyncio.Future[None]] = set()
         self._read_batches = self._build_read_batches()
         self._next_poll = dict.fromkeys(self._read_batches, 0)
         self._force_refresh = False
@@ -149,7 +151,7 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             max_count = (
                 _MAX_BIT_READ
                 if table in {"coil", "discrete_input"}
-                else _MAX_REGISTER_READ
+                else MAX_REGISTER_READ
             )
 
             current: list[_ReadItem] = []
@@ -336,6 +338,8 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, definition: ModbusEntityDefinition, value: Any
     ) -> None:
         """Write one entity value and publish its acknowledged or confirmed state."""
+        if self._closing:
+            raise UpdateFailed("The Modbus hub is shutting down")
         await self._async_write_value(definition, value)
 
     async def _async_write_value(
@@ -427,18 +431,33 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_pulse(self, definition: ModbusEntityDefinition) -> None:
         """Write the on command, wait, then write the off command."""
-        await self._async_write_value(definition, definition.command_on, publish=False)
-        await asyncio.sleep((definition.pulse_ms or 100) / 1000)
-        # A pulse command does not describe the state of a separate feedback register.
-        await self._async_write_value(
-            definition,
-            definition.command_off,
-            publish=not definition.feedback_table or definition.write_confirmation,
-        )
+        if self._closing:
+            raise UpdateFailed("The Modbus hub is shutting down")
+        finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._active_pulses.add(finished)
+        try:
+            await self._async_write_value(
+                definition, definition.command_on, publish=False
+            )
+            try:
+                await asyncio.sleep((definition.pulse_ms or 100) / 1000)
+            finally:
+                await self._async_write_value(
+                    definition,
+                    definition.command_off,
+                    publish=not definition.feedback_table or definition.write_confirmation,
+                )
+        finally:
+            self._active_pulses.remove(finished)
+            finished.set_result(None)
 
     async def async_shutdown(self) -> None:
         """Close the Modbus client without blocking Home Assistant."""
+        self._closing = True
         await super().async_shutdown()
+        # Let any pulse send its off command before closing the connection.
+        if self._active_pulses:
+            await asyncio.wait(self._active_pulses)
         async with self._operation_lock:
             await self.hass.async_add_executor_job(self._close_client)
 

@@ -165,7 +165,9 @@ def websocket_get_editor_data(hass, connection, msg) -> None:
     device_registry = dr.async_get(hass)
     entity_registry = er.async_get(hass)
     for entry in hass.config_entries.async_entries(DOMAIN):
-        coordinator = getattr(entry, "runtime_data", None)
+        disabled = entry.disabled_by is not None
+        active = not disabled and entry.state is config_entries.ConfigEntryState.LOADED
+        coordinator = getattr(entry, "runtime_data", None) if active else None
         values = dict(getattr(coordinator, "data", None) or {})
         client = getattr(coordinator, "_client", None)
         device = device_registry.async_get_device(
@@ -180,7 +182,7 @@ def websocket_get_editor_data(hass, connection, msg) -> None:
         }
         last_update_success = bool(getattr(coordinator, "last_update_success", False))
         error = getattr(coordinator, "last_error", None)
-        if not error and not last_update_success:
+        if not disabled and not error and not last_update_success:
             error = getattr(coordinator, "last_exception", None) or getattr(
                 entry, "reason", None
             )
@@ -190,6 +192,7 @@ def websocket_get_editor_data(hass, connection, msg) -> None:
                 "device_id": device.id if device else None,
                 "entity_ids": entity_ids,
                 "title": entry.title,
+                "disabled": disabled,
                 "hub": dict(entry.data),
                 "profile": _entry_profile(entry),
                 "values": values,
@@ -276,6 +279,9 @@ async def websocket_write_value(hass, connection, msg) -> None:
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if entry is None or entry.domain != DOMAIN:
         connection.send_error(msg["id"], "entry_not_found", "Unknown config entry")
+        return
+    if entry.disabled_by is not None:
+        connection.send_error(msg["id"], "hub_disabled", "The Modbus hub is disabled")
         return
     coordinator = getattr(entry, "runtime_data", None)
     definition = (

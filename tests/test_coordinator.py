@@ -8,7 +8,7 @@ from threading import Lock
 from types import MethodType, SimpleNamespace
 
 import pytest
-from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 pymodbus = sys.modules.setdefault("pymodbus", SimpleNamespace())
 pymodbus_client = sys.modules.setdefault("pymodbus.client", SimpleNamespace())
@@ -121,6 +121,8 @@ def _write_coordinator() -> UniversalModbusCoordinator:
 def _polling_coordinator(entities):
     coordinator = _write_coordinator()
     coordinator._operation_lock = asyncio.Lock()
+    coordinator._closing = False
+    coordinator._active_pulses = set()
     coordinator.entities = entities
     coordinator.data = {}
     coordinator.entity_errors = {}
@@ -205,6 +207,35 @@ def test_polling_batches_use_unit_ids_and_independent_intervals() -> None:
         assert coordinator.update_interval.total_seconds() == 2
 
     asyncio.run(poll())
+
+
+@pytest.mark.parametrize(
+    ("byte_order", "word_order", "registers", "expected"),
+    [("big", "big", [0x0041], "A"), ("little", "little", [0x00A4, 0xC357], "Wä")],
+)
+def test_input_register_poll_decodes_text_alongside_numeric_values(
+    byte_order, word_order, registers, expected
+) -> None:
+    fields = {"platform": "sensor", "table": "input_register"}
+    text = ModbusEntityDefinition.from_dict(
+        dict(
+            fields, key="text", name="Text", register=10, data_type="string",
+            count=len(registers), byte_order=byte_order, word_order=word_order,
+        )
+    )
+    number = ModbusEntityDefinition.from_dict(
+        dict(fields, key="number", name="Number", register=10 + len(registers), data_type="uint16")
+    )
+    coordinator = _polling_coordinator([text, number])
+
+    def read(address, *, count, device_id):
+        coordinator._client._record("read_input_registers", address, count, device_id)
+        return SimpleNamespace(isError=lambda: False, registers=[*registers, 123])
+
+    coordinator._client.read_input_registers = read
+
+    assert asyncio.run(coordinator._async_update_data()) == {"text": expected, "number": 123}
+    assert coordinator._client.calls == [("read_input_registers", (10, len(registers) + 1, 10), {})]
 
 
 def test_hub_pause_applies_to_polling_retries_writes_and_feedback(monkeypatch) -> None:
@@ -309,3 +340,49 @@ def test_pulse_reads_feedback_only_after_off_command() -> None:
         ("read_coils", (0, 1, 10), {}),
     ]
     assert coordinator.updates == [{"command": False}]
+
+
+def test_shutdown_waits_for_pulse_off_before_closing_client(monkeypatch) -> None:
+    command = _coil(
+        "command", "Command", 19, platform="toggle_switch", writable=True,
+        pulse_ms=1000,
+    )
+    coordinator = _polling_coordinator([command])
+    coordinator._client.close = lambda: coordinator._client.calls.append(("close",))
+
+    async def verify_shutdown() -> None:
+        pulse_waiting = asyncio.Event()
+        finish_pulse = asyncio.Event()
+        shutdown_started = asyncio.Event()
+
+        async def hold_pulse(_delay):
+            pulse_waiting.set()
+            await finish_pulse.wait()
+
+        async def stop_polling(_coordinator):
+            shutdown_started.set()
+
+        monkeypatch.setattr(coordinator_module, "asyncio", SimpleNamespace(
+            get_running_loop=asyncio.get_running_loop,
+            sleep=hold_pulse,
+            wait=asyncio.wait,
+        ))
+        monkeypatch.setattr(DataUpdateCoordinator, "async_shutdown", stop_polling)
+
+        pulse = asyncio.create_task(coordinator.async_pulse(command))
+        await pulse_waiting.wait()
+        shutdown = asyncio.create_task(coordinator.async_shutdown())
+        await shutdown_started.wait()
+        expected = [("write_coil", (19, True), {"device_id": 10})]
+        assert coordinator._client.calls == expected
+        with pytest.raises(UpdateFailed, match="shutting down"):
+            await coordinator.async_write_value(command, True)
+
+        finish_pulse.set()
+        await asyncio.gather(pulse, shutdown)
+        assert coordinator._client.calls == expected + [
+            ("write_coil", (19, False), {"device_id": 10}),
+            ("close",),
+        ]
+
+    asyncio.run(verify_shutdown())

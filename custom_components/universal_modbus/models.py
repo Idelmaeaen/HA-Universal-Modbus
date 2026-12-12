@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .const import MAX_UNIT_ID, PROFILE_SCHEMA_VERSION
+from .const import MAX_REGISTER_READ, MAX_UNIT_ID, PROFILE_SCHEMA_VERSION
 from .formula import (
     DEFAULT_READ_FORMULA,
     DEFAULT_WRITE_FORMULA,
@@ -14,7 +15,7 @@ from .formula import (
 
 SUPPORTED_PLATFORMS = {"sensor", "binary_sensor", "switch", "toggle_switch", "button", "number", "select"}
 SUPPORTED_TABLES = {"coil", "discrete_input", "holding_register", "input_register"}
-SUPPORTED_DATA_TYPES = {"bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32"}
+SUPPORTED_DATA_TYPES = {"bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "string"}
 SUPPORTED_ORDERS = {"big", "little"}
 SUPPORTED_WRITE_MODES = {"auto", "single", "multiple"}
 
@@ -24,6 +25,20 @@ def automatic_count_for_data_type(data_type: str) -> int:
     if data_type in {"int64", "uint64"}:
         return 4
     return 2 if data_type in {"int32", "uint32", "float32"} else 1
+
+
+def supports_string(platform: str, table: str) -> bool:
+    """Return whether the entity can expose text from input registers."""
+    return platform == "sensor" and table == "input_register"
+
+
+def _option_code_order(value: int | str) -> Decimal:
+    """Order numeric codes and keep nonnumeric entries in their original order."""
+    try:
+        code = Decimal(str(value))
+    except InvalidOperation:
+        return Decimal("Infinity")
+    return code if code.is_finite() else Decimal("Infinity")
 
 
 @dataclass(slots=True)
@@ -100,11 +115,26 @@ class ModbusEntityDefinition:
             raise ValueError("Scan interval must be a positive integer")
         if not isinstance(entity.write_confirmation, bool):
             raise ValueError("Write confirmation must be a boolean")
+        if entity.data_type == "string":
+            if not supports_string(entity.platform, entity.table):
+                raise ValueError("String data requires a sensor on input registers")
+            if type(entity.count) is not int or not 1 <= entity.count <= MAX_REGISTER_READ:
+                raise ValueError(f"String register count must be between 1 and {MAX_REGISTER_READ}")
+            if entity.register + entity.count > 0x10000:
+                raise ValueError("String extends beyond the Modbus register address range")
+            if entity.writable or entity.feedback_table or entity.feedback_register is not None:
+                raise ValueError("String sensors require direct, read-only register access")
+            if (
+                entity.unit or entity.device_class or entity.state_class or entity.options
+                or entity.display_precision is not None or entity.advanced_calculation
+            ):
+                raise ValueError("String sensors only support plain text values")
+        else:
+            entity.count = automatic_count_for_data_type(entity.data_type)
         if entity.advanced_calculation:
             validate_formula(entity.read_formula, "register_value")
             if entity.writable:
                 validate_formula(entity.write_formula, "value")
-        entity.count = automatic_count_for_data_type(entity.data_type)
         if (
             entity.write_mode == "single"
             and entity.table == "holding_register"
@@ -133,6 +163,15 @@ class ModbusEntityDefinition:
                 raise ValueError("Sensor options require enum device class")
             if entity.state_class or entity.unit:
                 raise ValueError("Sensor options cannot be combined with state class or unit")
+        if isinstance(entity.options, dict):
+            if entity.platform == "sensor":
+                entity.options = dict(
+                    sorted(entity.options.items(), key=lambda item: _option_code_order(item[0]))
+                )
+            elif entity.platform == "select":
+                entity.options = dict(
+                    sorted(entity.options.items(), key=lambda item: _option_code_order(item[1]))
+                )
         return entity
 
     def to_dict(self) -> dict[str, Any]:

@@ -28,12 +28,18 @@ from .const import (
     DEFAULT_SLAVE,
     DEFAULT_TIMEOUT,
     DOMAIN,
+    MAX_REGISTER_READ,
     MAX_UNIT_ID,
     PROFILE_SCHEMA_VERSION,
 )
 from .formula import DEFAULT_READ_FORMULA, DEFAULT_WRITE_FORMULA
 from .helpers import generate_unique_key
-from .models import ModbusEntityDefinition, ModbusProfile, automatic_count_for_data_type
+from .models import (
+    ModbusEntityDefinition,
+    ModbusProfile,
+    automatic_count_for_data_type,
+    supports_string,
+)
 
 PLATFORMS = ["sensor", "binary_sensor", "switch", "toggle_switch", "button", "number", "select"]
 TABLE_OPTIONS = {
@@ -42,7 +48,7 @@ TABLE_OPTIONS = {
     "holding_register": "0x03 Read Holding Registers",
     "input_register": "0x04 Read Input Registers",
 }
-DATA_TYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32"]
+DATA_TYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "string"]
 ORDERS = ["big", "little"]
 WRITABLE_PLATFORMS = {"switch", "toggle_switch", "button", "number", "select"}
 DEVICE_CLASSES_BY_PLATFORM = {
@@ -186,12 +192,13 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
         )
 
     async def async_step_add_entity(self, user_input=None):
-        if user_input is not None:
+        errors = self._entity_base_errors(user_input or {})
+        if user_input is not None and not errors:
             self._entity_draft = dict(user_input)
             return await self.async_step_add_entity_details()
         self._entity_draft = None
         return self.async_show_form(
-            step_id="add_entity", data_schema=self._entity_base_schema()
+            step_id="add_entity", data_schema=self._entity_base_schema(user_input), errors=errors
         )
 
     async def async_step_add_entity_details(self, user_input=None):
@@ -231,8 +238,10 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
         current = self._selected()
         if current is None:
             return self.async_abort(reason="entity_not_found")
-        if user_input is not None:
-            self._entity_draft = {**current, **user_input}
+        values = {**current, **(user_input or {})}
+        errors = self._entity_base_errors(values)
+        if user_input is not None and not errors:
+            self._entity_draft = values
             for field in ("unit_id", CONF_SCAN_INTERVAL):
                 self._entity_draft[field] = user_input.get(field)
             if user_input["platform"] != current["platform"]:
@@ -241,7 +250,9 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
             return await self.async_step_edit_entity_details()
         self._entity_draft = None
         return self.async_show_form(
-            step_id="edit_entity", data_schema=self._entity_base_schema(current)
+            step_id="edit_entity",
+            data_schema=self._entity_base_schema(values),
+            errors=errors,
         )
 
     async def async_step_edit_entity_details(self, user_input=None):
@@ -395,6 +406,12 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
         return next((item for item in self._entities() if item["key"] == self._selected_key), None)
 
     @staticmethod
+    def _entity_base_errors(value):
+        if value.get("data_type") == "string" and not supports_string(value["platform"], value["table"]):
+            return {"data_type": "invalid_string_type"}
+        return {}
+
+    @staticmethod
     def _entity_base_schema(current=None):
         value = current or {}
         unit_id = value.get("unit_id")
@@ -430,6 +447,15 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
         table = value.get("table", "holding_register")
         coil_sensor = platform == "sensor" and table == "coil"
         data_type = value.get("data_type", "int16")
+        if data_type == "string":
+            return vol.Schema(
+                {
+                    vol.Required("count", default=value.get("count", 1)): vol.All(
+                        int, vol.Range(min=1, max=MAX_REGISTER_READ)
+                    ),
+                    vol.Optional("icon", default=value.get("icon") or ""): str,
+                }
+            )
         feedback_table = value.get("feedback_table") or ""
         schema = {}
         if data_type != "bool":
@@ -519,6 +545,24 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
         if not name:
             raise ValueError("Invalid name")
         platform = user_input["platform"]
+        data_type = user_input["data_type"]
+        defaults = self._profile()["defaults"]
+        common = {
+            "key": key,
+            "name": name,
+            "platform": platform,
+            "table": user_input["table"],
+            "register": user_input["register"],
+            "unit_id": user_input.get("unit_id"),
+            CONF_SCAN_INTERVAL: user_input.get(CONF_SCAN_INTERVAL),
+            "data_type": data_type,
+            "icon": user_input.get("icon") or None,
+            "byte_order": defaults["byte_order"],
+            "word_order": defaults["word_order"],
+        }
+        if data_type == "string":
+            return ModbusEntityDefinition.from_dict({**common, "count": user_input.get("count", 1)})
+
         coil_sensor = platform == "sensor" and user_input["table"] == "coil"
         options = {} if coil_sensor else json.loads(user_input.get("options_json") or "{}")
         if platform == "select" and not isinstance(options, dict):
@@ -541,33 +585,21 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
             int(user_input["display_precision"])
             if user_input.get("display_precision") not in (None, "")
             and platform in {"sensor", "number"}
-            and user_input["data_type"] != "bool"
+            and data_type != "bool"
             else None
         )
-        defaults = self._profile()["defaults"]
         return ModbusEntityDefinition.from_dict(
             {
-                "key": key,
-                "name": name,
-                "platform": platform,
-                "table": user_input["table"],
-                "register": user_input["register"],
-                "unit_id": user_input.get("unit_id"),
-                CONF_SCAN_INTERVAL: user_input.get(CONF_SCAN_INTERVAL),
-                "data_type": user_input["data_type"],
-                "count": automatic_count_for_data_type(user_input["data_type"]),
+                **common,
                 "scale": user_input.get("scale", 1.0),
                 "offset": user_input.get("offset", 0.0),
                 "advanced_calculation": user_input.get("advanced_calculation", False),
                 "read_formula": user_input.get("read_formula", DEFAULT_READ_FORMULA),
                 "write_formula": user_input.get("write_formula", DEFAULT_WRITE_FORMULA),
                 "unit": user_input.get("unit") or None,
-                "icon": user_input.get("icon") or None,
                 "display_precision": display_precision,
                 "device_class": device_class,
                 "state_class": state_class,
-                "byte_order": defaults["byte_order"],
-                "word_order": defaults["word_order"],
                 "writable": platform in WRITABLE_PLATFORMS and not user_input.get("read_only", False),
                 "write_mode": user_input.get("write_mode", "auto"),
                 "feedback_table": user_input.get("feedback_table") or None,

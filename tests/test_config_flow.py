@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from inspect import unwrap
 from pathlib import Path
 import sys
 import types
+from unittest.mock import Mock
 
 import pytest
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 
 PACKAGE_PATH = Path(__file__).parents[1] / "custom_components" / "universal_modbus"
 sys.modules.setdefault("custom_components", types.ModuleType("custom_components"))
@@ -24,6 +27,7 @@ from custom_components.universal_modbus.config_flow import (  # noqa: E402
     UniversalModbusConfigFlow,
     UniversalModbusOptionsFlow,
 )
+from custom_components.universal_modbus import frontend  # noqa: E402
 from custom_components.universal_modbus.frontend import HUB_SCHEMA  # noqa: E402
 
 
@@ -119,6 +123,40 @@ def test_register_sensor_keeps_enum_options() -> None:
     assert "options_json" in _schema_keys(schema)
     assert entity.options == {"0": "Off", "1": "On"}
     assert entity.device_class == "enum"
+
+
+def test_string_sensor_options_save_and_reopen_register_count() -> None:
+    flow = _flow()
+    flow.async_show_form = lambda **kwargs: kwargs
+    flow._entities = lambda: []
+    flow._save = lambda entities: entities
+    values = _entity_input(table="input_register", data_type="string")
+
+    details = asyncio.run(flow.async_step_add_entity(values))["data_schema"]
+    assert _schema_keys(details) == {"count", "icon"}
+    assert details({})["count"] == 1
+    with pytest.raises(vol.Invalid):
+        details({"count": 126})
+
+    saved, = asyncio.run(flow.async_step_add_entity_details(details({"count": 5})))
+    assert saved["count"] == 5
+    assert saved["options"] == {}
+    assert saved["device_class"] is None
+    flow._selected = lambda: saved
+    edited = asyncio.run(flow.async_step_edit_entity(values))["data_schema"]
+    assert edited({})["count"] == 5
+
+
+@pytest.mark.parametrize("overrides", [{"table": "holding_register"}, {"platform": "number"}])
+def test_string_sensor_reports_unsupported_selection_in_base_form(overrides) -> None:
+    flow = _flow()
+    flow.async_show_form = lambda **kwargs: kwargs
+    values = {**_entity_input(table="input_register", data_type="string"), **overrides}
+
+    result = asyncio.run(flow.async_step_add_entity(values))
+
+    assert result["step_id"] == "add_entity"
+    assert result["errors"] == {"data_type": "invalid_string_type"}
 
 
 def test_select_and_binary_sensor_options_are_unchanged() -> None:
@@ -263,6 +301,48 @@ def test_hub_request_delay_defaults_to_zero_in_both_setup_paths() -> None:
         for invalid_delay in (-1, 2.1):
             with pytest.raises(vol.Invalid):
                 validate({**hub, "request_delay_ms": invalid_delay})
+
+
+def test_disabled_hub_keeps_profile_in_editor_and_rejects_writes(monkeypatch) -> None:
+    coordinator = types.SimpleNamespace(
+        data={"status": True}, last_error="Stale connection error",
+    )
+    definition = _flow()._entity_from_input(_entity_input(), "status").to_dict()
+    paused = types.SimpleNamespace(
+        domain=frontend.DOMAIN, entry_id="paused", title="Paused",
+        disabled_by=ConfigEntryDisabler.USER, state=ConfigEntryState.NOT_LOADED,
+        data={"host": "192.0.2.1"}, options={"entities": [definition]},
+        runtime_data=coordinator,
+    )
+    active = types.SimpleNamespace(**{
+        **vars(paused), "entry_id": "active", "title": "Active", "disabled_by": None,
+        "state": ConfigEntryState.LOADED,
+    })
+    hass = types.SimpleNamespace(config_entries=types.SimpleNamespace(
+        async_entries=lambda domain: [paused, active],
+        async_get_entry=lambda entry_id: paused,
+    ))
+    connection = Mock()
+    monkeypatch.setattr(frontend.dr, "async_get", lambda _hass: Mock(
+        async_get_device=Mock(return_value=None),
+    ))
+    monkeypatch.setattr(frontend.er, "async_get", lambda _hass: Mock())
+    monkeypatch.setattr(frontend.er, "async_entries_for_config_entry", lambda *_args: [])
+
+    unwrap(frontend.websocket_get_editor_data)(hass, connection, {"id": 1})
+    disabled_hub, active_hub = connection.send_result.call_args.args[1]["entries"]
+    assert disabled_hub["disabled"] is True
+    assert disabled_hub["hub"] == paused.data
+    assert disabled_hub["profile"]["entities"][0]["key"] == "status"
+    assert disabled_hub["values"] == {}
+    assert disabled_hub["error"] is None
+    assert active_hub["disabled"] is False
+    assert active_hub["values"] == {"status": True}
+
+    asyncio.run(unwrap(frontend.websocket_write_value)(
+        hass, connection, {"id": 2, "entry_id": "paused", "key": "status"},
+    ))
+    assert connection.send_error.call_args.args[:2] == (2, "hub_disabled")
 
 
 def test_entity_polling_overrides_round_trip_and_can_be_cleared() -> None:

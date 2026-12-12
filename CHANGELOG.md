@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.6.0 - 2026-12-12
+
+### Added
+
+- Enable or disable a hub directly from the sidebar. A disabled hub keeps
+  its settings and entities in the profile and stops Modbus polling and writes.
+- Read text from 1–125 consecutive input registers (`0x04`) with the new
+  `string` sensor data type. Text is decoded as UTF-8, including ASCII, using
+  the configured byte and word order.
+- Select entities expose the decoded Modbus code as a `raw_value` state
+  attribute, including when the code has no matching option.
+
+### Changed
+
+- Enum sensor and select mappings display labels in numeric Modbus code order
+  in Home Assistant and in the sidebar editor.
+- The sidebar applies the configured decimal places to number controls and
+  keeps the full value available when editing. Home Assistant controls the
+  formatting of its own number controls.
+
+### Fixed
+
+- Enum sensors display an unmapped Modbus code as text instead of rejecting
+  the state.
+- Hub shutdown waits for active pulses to send their off command before
+  closing the connection, including when a hub is disabled.
+
 ## 1.5.1 - 2026-12-04
 
 ### Added

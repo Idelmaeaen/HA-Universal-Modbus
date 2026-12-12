@@ -61,15 +61,32 @@ class UniversalModbusSensor(UniversalModbusEntity, SensorEntity):
         self._attr_device_class = definition.device_class
         self._attr_state_class = definition.state_class
         self._attr_suggested_display_precision = definition.display_precision
-        if definition.options:
-            self._attr_options = list(definition.options.values()) if isinstance(definition.options, dict) else list(definition.options)
+        labels = definition.options
+        if isinstance(labels, dict):
+            labels = labels.values()
+        self._configured_options = [str(label) for label in labels] if labels else None
+
+    @property
+    def options(self) -> list[str] | None:
+        """Include the current raw code when it has no configured label."""
+        configured = self._configured_options
+        if configured is None or not self.available:
+            return configured
+        value = self.native_value
+        if value is None or value in configured:
+            return configured
+        return [*configured, value]
 
     @property
     def native_value(self):
-        value = self.coordinator.data.get(self.definition.key)
+        value = (self.coordinator.data or {}).get(self.definition.key)
+        if value is None or self.device_class != SensorDeviceClass.ENUM:
+            return value
+        code = str(value)
         if isinstance(self.definition.options, dict):
-            return self.definition.options.get(str(value), value)
-        return value
+            label = self.definition.options.get(code, code)
+            return str(label) if label is not None else None
+        return code
 
 
 class UniversalModbusDiagnosticSensor(SensorEntity):

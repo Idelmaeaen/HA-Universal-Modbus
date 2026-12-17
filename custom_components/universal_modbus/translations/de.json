@@ -49,7 +49,11 @@
           "model": "Modell",
           "description": "Beschreibung",
           "byte_order": "Byte-Reihenfolge des Hubs",
-          "word_order": "Wort-Reihenfolge des Hubs"
+          "word_order": "Wort-Reihenfolge des Hubs",
+          "batch_reads": "Modbus-Abfragen bündeln"
+        },
+        "data_description": {
+          "batch_reads": "Liest zusammenhängende Register gemeinsam. Bei deaktivierter Bündelung gilt die gespeicherte Profilreihenfolge für alle fälligen Entitäten."
         }
       },
       "manage_entities": {
@@ -231,7 +235,7 @@
     "error": {
       "invalid_profile": "Das Profil ist ungültig oder verwendet eine nicht unterstützte Schemaversion.",
       "invalid_entity": "Die Entitätsdefinition ist ungültig. Prüfe plattformspezifische Werte und JSON-Optionen.",
-      "invalid_string_type": "Der Datentyp string ist nur für Sensoren mit 0x04 Read Input Registers verfügbar.",
+      "invalid_string_type": "Der Datentyp string ist für Sensoren mit 0x03 Read Holding Registers oder 0x04 Read Input Registers verfügbar.",
       "duplicate_key": "Dieser eindeutige Schlüssel wird bereits verwendet."
     },
     "abort": {

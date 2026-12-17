@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0 - 2026-12-17
+
+### Added
+
+- Read text from holding registers (`0x03`) using the `string` sensor data type
+  in the profile editor and integration options.
+- Reorder entities in a profile and turn off Modbus read batching to poll in
+  the saved order (#21).
+- Group several Modbus read codes under one select option and specify which
+  code to write when it is selected (#22).
+
 ## 1.6.0 - 2026-12-12
 
 ### Added

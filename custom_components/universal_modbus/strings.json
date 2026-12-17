@@ -49,7 +49,11 @@
           "model": "Model",
           "description": "Description",
           "byte_order": "Hub byte order",
-          "word_order": "Hub word order"
+          "word_order": "Hub word order",
+          "batch_reads": "Batch Modbus reads"
+        },
+        "data_description": {
+          "batch_reads": "Read contiguous registers together. Turn off to read due entities in the saved profile order."
         }
       },
       "manage_entities": {
@@ -231,7 +235,7 @@
     "error": {
       "invalid_profile": "The profile is invalid or uses an unsupported schema version.",
       "invalid_entity": "The entity definition is invalid. Check platform-specific values and JSON options.",
-      "invalid_string_type": "The string data type requires a sensor on 0x04 Read Input Registers.",
+      "invalid_string_type": "The string data type requires a sensor on 0x03 Read Holding Registers or 0x04 Read Input Registers.",
       "duplicate_key": "This unique key is already in use."
     },
     "abort": {

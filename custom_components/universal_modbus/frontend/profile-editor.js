@@ -44,11 +44,21 @@ function numericOptionCode(value) {
   return Infinity;
 }
 
+function selectReadCodes(option) {
+  return Array.isArray(option?.read) ? option.read : [option];
+}
+
 function optionEntriesByCode(options, platform) {
-  const codeIndex = platform === "select" ? 1 : 0;
+  const sortCode = ([label, option]) => {
+    if (platform !== "select") return numericOptionCode(label);
+    return selectReadCodes(option).reduce((lowest, raw) => {
+      const code = numericOptionCode(raw);
+      return code < lowest ? code : lowest;
+    }, Infinity);
+  };
   return Object.entries(options).sort((left, right) => {
-    const leftCode = numericOptionCode(left[codeIndex]);
-    const rightCode = numericOptionCode(right[codeIndex]);
+    const leftCode = sortCode(left);
+    const rightCode = sortCode(right);
     if (leftCode < rightCode) return -1;
     if (leftCode > rightCode) return 1;
     return 0;
@@ -249,6 +259,9 @@ class UniversalModbusPanel extends HTMLElement {
       .number-preview span{position:absolute;inset-inline:8px 26px;top:50%;transform:translateY(-50%);pointer-events:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .modal-backdrop{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;padding:20px;z-index:10}.dialog{width:min(760px,100%);max-height:90vh;overflow:auto;background:var(--card-background-color);border-radius:12px;box-shadow:0 8px 32px #0008}.dialog h2{margin:0;padding:20px 24px;border-bottom:1px solid var(--divider-color)}form{padding:20px 24px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.field.full{grid-column:1/-1}.group{grid-column:1/-1;border:1px solid var(--divider-color);border-radius:8px;padding:16px}.group-title{font-size:15px;font-weight:600;margin:0 0 14px}.group-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.field label{display:block;font-size:13px;color:var(--secondary-text-color);margin-bottom:6px}.field.checkbox label{display:inline-flex;align-items:center;gap:8px;margin-bottom:0}.field.checkbox input{width:auto;margin:0}.readonly input{color:var(--secondary-text-color)}ha-icon-picker{display:block}.buttons{display:flex;justify-content:flex-end;gap:10px;margin-top:24px}.button{width:auto;border:0;border-radius:6px;padding:10px 18px;cursor:pointer;font-weight:500}.button.primary{background:var(--primary-color);color:var(--text-primary-color)}.button.secondary{background:var(--secondary-background-color);color:var(--primary-text-color)}.error{padding:14px;background:var(--error-color);color:white;border-radius:6px;margin-bottom:16px}
       .formula-help{color:var(--secondary-text-color);font-size:12px;line-height:1.5}.formula-help code{color:var(--primary-text-color);background:var(--secondary-background-color);border-radius:4px;padding:2px 5px}.formula-field textarea{font-family:monospace;resize:vertical}
+      .profile-order-list{list-style:none;margin:0;padding:0;max-height:55vh;overflow:auto}
+      .profile-order-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--divider-color);overflow-wrap:anywhere}
+      .move-actions{display:flex;flex-shrink:0}.move-actions .icon:disabled,.reorder:disabled,.reorder-save:disabled{opacity:.5;cursor:default}
       @media(max-width:700px){.page{padding:12px}.header{align-items:stretch;flex-direction:column}.header-actions{align-items:stretch}.hub-picker{align-items:stretch;flex-direction:column}.hub-main{grid-template-columns:1fr}.hub-health{align-items:flex-start}.hub-diagnostics{justify-content:flex-start;gap:14px;max-width:100%;overflow-x:auto}.diagnostic{align-items:flex-start}.grid,.group-grid{grid-template-columns:1fr}th:nth-child(4),td:nth-child(4){display:none}th,td{padding:10px}.dialog{max-height:96vh}}
     </style>`;
   }
@@ -493,6 +506,7 @@ class UniversalModbusPanel extends HTMLElement {
     const actions = `<div class="header-actions">${hubSelector}${deviceLink}<button class="icon import-hub" title="${this._t("Import hub", "Hub importieren")}"><ha-icon icon="mdi:upload"></ha-icon></button><button class="icon export-hub" title="${this._t("Export hub", "Hub exportieren")}"><ha-icon icon="mdi:download"></ha-icon></button><button class="icon regenerate-keys" title="${this._t("Regenerate entity keys", "Entit\u00E4ts-Keys neu generieren")}"><ha-icon icon="mdi:key-change"></ha-icon></button><button class="icon cleanup-entities" title="${this._t("Remove orphaned entities", "Entit\u00E4ts-Leichen entfernen")}"><ha-icon icon="mdi:broom"></ha-icon></button><button class="icon add-hub" title="${this._t("Add hub", "Hub hinzuf\u00FCgen")}"><ha-icon icon="mdi:plus"></ha-icon></button><button class="icon edit-hub" title="${this._t("Edit hub", "Hub bearbeiten")}"><ha-icon icon="mdi:pencil"></ha-icon></button><button class="icon danger delete-hub" title="${this._t("Delete hub", "Hub l\u00F6schen")}"><ha-icon icon="mdi:delete"></ha-icon></button><input type="file" class="hub-file" accept="application/json,.json" hidden></div>`;
     const tableView = `<div class="table-view">
       <button type="button" class="button secondary profile-order" aria-pressed="${this._sortColumn === null}">${this._t("Profile order", "Reihenfolge im Profil")}</button>
+      <button type="button" class="button secondary reorder" ${entities.length < 2 ? "disabled" : ""}>${this._t("Edit profile order", "Profilreihenfolge bearbeiten")}</button>
       <label><input id="show-data-type" type="checkbox" ${this._showDataType ? "checked" : ""}>${this._t("Show data type", "Datentyp anzeigen")}</label>
     </div>`;
     const dataTypeHeader = this._showDataType ? this._sortHeader("data_type", this._t("Data type", "Datentyp")) : "";
@@ -522,6 +536,7 @@ class UniversalModbusPanel extends HTMLElement {
       this._sortDirection = "asc";
       this._updateTableView(".profile-order");
     });
+    this.shadowRoot.querySelector(".reorder").addEventListener("click", () => this._openOrderEditor());
     this.shadowRoot.querySelector("#show-data-type").addEventListener("change", (event) => {
       this._showDataType = event.target.checked;
       if (!this._showDataType && this._sortColumn === "data_type") {
@@ -591,10 +606,16 @@ class UniversalModbusPanel extends HTMLElement {
       return `<div class="value-control">${control}${unit}</div>`;
     }
     if (entity.platform === "select") {
-      const options = optionEntriesByCode(entity.options || {}, "select")
-        .map(([label, raw]) => `<option value="${this._escape(label)}" ${raw === current ? "selected" : ""}>${this._escape(label)}</option>`)
+      const entries = optionEntriesByCode(entity.options || {}, "select");
+      const code = typeof current === "boolean" ? Number(current) : current;
+      const selected = entries.find(([, option]) =>
+        selectReadCodes(option).some((raw) => raw === current || raw === code),
+      )?.[0];
+      const placeholder = selected === undefined ? `<option value="" disabled selected>\u2014</option>` : "";
+      const options = entries
+        .map(([label]) => `<option value="${this._escape(label)}" ${label === selected ? "selected" : ""}>${this._escape(label)}</option>`)
         .join("");
-      return `<div class="value-control"><select class="write-select" data-key="${key}" ${disabled}>${options}</select>${unit}</div>`;
+      return `<div class="value-control"><select class="write-select" data-key="${key}" ${disabled}>${placeholder}${options}</select>${unit}</div>`;
     }
     return this._escape(this._formatValueWithUnit(entity, current));
   }
@@ -659,6 +680,80 @@ class UniversalModbusPanel extends HTMLElement {
     }
   }
 
+  _openOrderEditor() {
+    const entryId = this._entryId;
+    const entities = this._entry.profile.entities;
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop";
+    const moveButton = (direction, label, name) => `<button type="button" class="icon" data-move="${direction}" title="${label}" aria-label="${this._escape(`${name}: ${label}`)}"><ha-icon icon="mdi:arrow-${direction}"></ha-icon></button>`;
+    const rows = entities.map((entity) => `<li data-key="${this._escape(entity.key)}">
+      <span>${this._escape(entity.name)}<small class="entity-detail">${this._escape(TABLE_LABELS[entity.table] || entity.table)} · ${this._escape(entity.register)}</small></span>
+      <span class="move-actions">
+        ${moveButton("up", this._t("Move up", "Nach oben"), entity.name)}
+        ${moveButton("down", this._t("Move down", "Nach unten"), entity.name)}
+      </span>
+    </li>`).join("");
+    dialog.innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="order-title">
+      <h2 id="order-title">${this._t("Edit profile order", "Profilreihenfolge bearbeiten")}</h2>
+      <form>
+        <ol class="profile-order-list" role="list">${rows}</ol>
+        <div class="buttons">
+          <button type="button" class="button secondary cancel">${this._t("Cancel", "Abbrechen")}</button>
+          <button type="submit" class="button primary reorder-save">${this._t("Save", "Speichern")}</button>
+        </div>
+      </form>
+    </div>`;
+    const list = dialog.querySelector(".profile-order-list");
+    const cancel = dialog.querySelector(".cancel");
+    const save = dialog.querySelector(".reorder-save");
+    const updateButtons = () => {
+      for (const row of list.children) {
+        row.querySelector('[data-move="up"]').disabled = !row.previousElementSibling;
+        row.querySelector('[data-move="down"]').disabled = !row.nextElementSibling;
+      }
+    };
+    list.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-move]");
+      if (!button || save.disabled) return;
+      const row = button.closest("li");
+      if (button.dataset.move === "up") row.previousElementSibling.before(row);
+      else row.nextElementSibling.after(row);
+      updateButtons();
+      const focus = button.disabled ? row.querySelector(".icon:not(:disabled)") : button;
+      focus?.focus();
+    });
+    cancel.addEventListener("click", () => {
+      dialog.remove();
+      this.shadowRoot.querySelector(".reorder")?.focus({ preventScroll: true });
+    });
+    dialog.querySelector("form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = cancel.disabled = true;
+      try {
+        const { profile } = await this._hass.connection.sendMessagePromise({
+          type: "universal_modbus/editor/reorder",
+          entry_id: entryId,
+          keys: Array.from(list.children, (row) => row.dataset.key),
+        });
+        this._updateEntry(entryId, () => ({ profile }));
+        dialog.remove();
+        if (this._entryId === entryId) {
+          this._sortColumn = null;
+          this._sortDirection = "asc";
+          this._updateTableView(".reorder");
+        }
+      } catch (err) {
+        alert(err.message || String(err));
+      } finally {
+        save.disabled = cancel.disabled = false;
+      }
+    });
+    updateButtons();
+    this.shadowRoot.appendChild(dialog);
+    list.querySelector(".icon:not(:disabled)")?.focus({ preventScroll: true });
+  }
+
   _openHubEditor(entryId = null) {
     const entry = entryId ? this._data.entries.find((item) => item.entry_id === entryId) : null;
     const hub = entry?.hub || { name: "", host: "", port: 502, slave: 1, scan_interval: 5, timeout: 3 };
@@ -668,6 +763,7 @@ class UniversalModbusPanel extends HTMLElement {
     const secondsField = (name, label, value) => `<div class="field"><label>${label}</label><div class="input-unit"><input name="${name}" type="number" value="${this._escape(value)}" min="1" inputmode="numeric"><span>s</span></div></div>`;
     const order = (name, label, value) => `<div class="field"><label>${label}</label><select name="${name}"><option value="big" ${value === "big" ? "selected" : ""}>Big-Endian</option><option value="little" ${value === "little" ? "selected" : ""}>Little-Endian</option></select></div>`;
     dialog.innerHTML = `<div class="dialog"><h2>${entry ? this._t("Edit hub", "Hub bearbeiten") : this._t("Add hub", "Hub hinzuf\u00FCgen")}</h2><form><div class="grid">${field("name", this._t("Hub name", "Hub-Name"), hub.name || entry?.title || "", "text", "required")}${field("manufacturer", this._t("Manufacturer", "Hersteller"), profile.manufacturer)}${field("model", this._t("Model", "Modell"), profile.model)}${field("description", this._t("Description", "Beschreibung"), profile.description)}<section class="group"><h3 class="group-title">${this._t("Communication", "Kommunikation")}</h3><div class="group-grid">${field("host", "Host", hub.host, "text", "required")}${field("port", "Port", hub.port, "number", 'min="1" max="65535"')}${field("slave", "Unit ID", hub.slave, "number", `min="0" max="${MAX_UNIT_ID}"`)}${secondsField("scan_interval", this._t("Scan interval", "Abfrageintervall"), hub.scan_interval)}${secondsField("timeout", this._t("Timeout", "Zeit\u00FCberschreitung"), hub.timeout)}${field("request_delay_ms", this._t("Minimum pause between requests (ms)", "Mindestpause zwischen Anfragen (ms)"), hub.request_delay_ms ?? 0, "number", 'min="0" inputmode="numeric"')}${order("byte_order", this._t("Byte order", "Byte-Reihenfolge"), profile.defaults?.byte_order)}${order("word_order", this._t("Word order", "Wort-Reihenfolge"), profile.defaults?.word_order)}</div></section></div><div class="buttons"><button type="button" class="button secondary cancel">${this._t("Cancel", "Abbrechen")}</button><button class="button primary">${this._t("Save", "Speichern")}</button></div></form></div>`;
+    dialog.querySelector(".group-grid").insertAdjacentHTML("beforeend", `<div class="field checkbox full"><label><input type="checkbox" role="switch" name="batch_reads" ${profile.batch_reads === false ? "" : "checked"}>${this._t("Batch Modbus reads", "Modbus-Abfragen bündeln")}</label></div>`);
     this.shadowRoot.appendChild(dialog);
     dialog.querySelector(".cancel").addEventListener("click", () => dialog.remove());
     dialog.querySelector("form").addEventListener("submit", async (event) => {
@@ -679,6 +775,7 @@ class UniversalModbusPanel extends HTMLElement {
         manufacturer: values.manufacturer,
         model: values.model,
         description: values.description,
+        batch_reads: values.batch_reads === "on",
       });
       nextProfile.defaults = {
         ...(nextProfile.defaults || {}),
@@ -867,7 +964,7 @@ class UniversalModbusPanel extends HTMLElement {
   _renderEditor(error = "") {
     const d = this._draft;
     const bitArea = ["coil", "discrete_input"].includes(d.table);
-    const stringSupported = d.platform === "sensor" && d.table === "input_register";
+    const stringSupported = d.platform === "sensor" && ["holding_register", "input_register"].includes(d.table);
     if (bitArea) d.data_type = "bool";
     if (!stringSupported && d.data_type === "string") d.data_type = "int16";
     const text = d.data_type === "string";

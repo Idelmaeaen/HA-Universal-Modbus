@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
-from .const import MAX_REGISTER_READ, MAX_UNIT_ID, PROFILE_SCHEMA_VERSION
+from .const import (
+    CONF_BATCH_READS,
+    DEFAULT_BATCH_READS,
+    MAX_REGISTER_READ,
+    MAX_UNIT_ID,
+    PROFILE_SCHEMA_VERSION,
+)
 from .formula import (
     DEFAULT_READ_FORMULA,
     DEFAULT_WRITE_FORMULA,
@@ -28,17 +34,26 @@ def automatic_count_for_data_type(data_type: str) -> int:
 
 
 def supports_string(platform: str, table: str) -> bool:
-    """Return whether the entity can expose text from input registers."""
-    return platform == "sensor" and table == "input_register"
+    """Return whether the entity can expose text from Modbus registers."""
+    return platform == "sensor" and table in {"holding_register", "input_register"}
 
 
-def _option_code_order(value: int | str) -> Decimal:
+def _option_code_order(value: int | float | str) -> Decimal:
     """Order numeric codes and keep nonnumeric entries in their original order."""
     try:
         code = Decimal(str(value))
     except InvalidOperation:
         return Decimal("Infinity")
     return code if code.is_finite() else Decimal("Infinity")
+
+
+class SelectOption(TypedDict):
+    read: list[int]
+    write: NotRequired[int]
+
+
+def _select_option_order(option: int | float | str | SelectOption) -> Decimal:
+    return _option_code_order(min(option["read"]) if isinstance(option, dict) else option)
 
 
 @dataclass(slots=True)
@@ -74,7 +89,7 @@ class ModbusEntityDefinition:
     minimum: float = 0.0
     maximum: float = 100.0
     step: float = 1.0
-    options: dict[str, int | str] | list[str] = field(default_factory=dict)
+    options: dict[str, int | float | str | SelectOption] | list[str] = field(default_factory=dict)
     unit_id: int | None = None
     scan_interval: int | None = None
     write_confirmation: bool = True
@@ -117,12 +132,17 @@ class ModbusEntityDefinition:
             raise ValueError("Write confirmation must be a boolean")
         if entity.data_type == "string":
             if not supports_string(entity.platform, entity.table):
-                raise ValueError("String data requires a sensor on input registers")
+                raise ValueError("String data requires a sensor on holding or input registers")
             if type(entity.count) is not int or not 1 <= entity.count <= MAX_REGISTER_READ:
                 raise ValueError(f"String register count must be between 1 and {MAX_REGISTER_READ}")
             if entity.register + entity.count > 0x10000:
                 raise ValueError("String extends beyond the Modbus register address range")
-            if entity.writable or entity.feedback_table or entity.feedback_register is not None:
+            if (
+                entity.writable
+                or entity.write_mode != "auto"
+                or entity.feedback_table
+                or entity.feedback_register is not None
+            ):
                 raise ValueError("String sensors require direct, read-only register access")
             if (
                 entity.unit or entity.device_class or entity.state_class or entity.options
@@ -152,10 +172,8 @@ class ModbusEntityDefinition:
             raise ValueError("Unsupported feedback table")
         if entity.platform == "toggle_switch" and not entity.pulse_ms:
             raise ValueError("Toggle switches require a positive pulse duration")
-        if entity.platform == "select" and not entity.options:
-            raise ValueError("Select entities require options")
-        if entity.platform == "select" and not isinstance(entity.options, dict):
-            raise ValueError("Select options must be an object")
+        if entity.platform == "select":
+            entity._validate_select_options()
         if entity.options and entity.platform in {"sensor", "binary_sensor"} and not isinstance(entity.options, (dict, list)):
             raise ValueError("Sensor options must be an object or list")
         if entity.options and entity.platform == "sensor":
@@ -163,16 +181,59 @@ class ModbusEntityDefinition:
                 raise ValueError("Sensor options require enum device class")
             if entity.state_class or entity.unit:
                 raise ValueError("Sensor options cannot be combined with state class or unit")
-        if isinstance(entity.options, dict):
-            if entity.platform == "sensor":
-                entity.options = dict(
-                    sorted(entity.options.items(), key=lambda item: _option_code_order(item[0]))
-                )
-            elif entity.platform == "select":
-                entity.options = dict(
-                    sorted(entity.options.items(), key=lambda item: _option_code_order(item[1]))
-                )
+        if entity.platform == "sensor" and isinstance(entity.options, dict):
+            entity.options = dict(
+                sorted(entity.options.items(), key=lambda item: _option_code_order(item[0]))
+            )
         return entity
+
+    def _validate_select_options(self) -> None:
+        if not self.options:
+            raise ValueError("Select entities require options")
+        if not isinstance(self.options, dict):
+            raise ValueError("Select options must be an object")
+
+        # Existing scalar-only mappings can have multiple labels for one code.
+        seen_codes: set[int | float | str] = set()
+        for label, option in self.options.items():
+            if isinstance(option, dict):
+                continue
+            if not isinstance(option, (int, float, str)):
+                raise ValueError(f"Select option {label!r} must be a code or an object")
+            seen_codes.add(option)
+
+        for label, option in self.options.items():
+            if not isinstance(option, dict):
+                continue
+            if option.keys() - {"read", "write"}:
+                raise ValueError(f"Unknown select option fields for {label!r}")
+            codes = option.get("read")
+            if (
+                not isinstance(codes, list) or not codes
+                or any(type(code) is not int for code in codes)
+            ):
+                raise ValueError(f"Select option {label!r} requires a nonempty list of integer read codes")
+            if (self.writable or "write" in option) and type(option.get("write")) is not int:
+                raise ValueError(f"Select option {label!r} requires an integer write code")
+            unique_codes = set(codes)
+            if len(unique_codes) != len(codes) or not seen_codes.isdisjoint(unique_codes):
+                raise ValueError(f"Select read codes must be unique across options (conflict in {label!r})")
+            seen_codes.update(unique_codes)
+
+        self.options = dict(sorted(self.options.items(), key=lambda item: _select_option_order(item[1])))
+
+    def select_option_for_value(self, value: int | float | str | None) -> str | None:
+        """Return the label for a decoded Modbus value."""
+        for label, option in self.options.items():
+            read_codes = option["read"] if isinstance(option, dict) else (option,)
+            if value in read_codes:
+                return label
+        return None
+
+    def select_write_code(self, label: str) -> int | float | str:
+        """Return the configured value to write for a select label."""
+        option = self.options[label]
+        return option["write"] if isinstance(option, dict) else option
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the entity definition for config entry options."""
@@ -190,12 +251,16 @@ class ModbusProfile:
     schema_version: int = PROFILE_SCHEMA_VERSION
     defaults: dict[str, Any] = field(default_factory=dict)
     entities: list[ModbusEntityDefinition] = field(default_factory=list)
+    batch_reads: bool = DEFAULT_BATCH_READS
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ModbusProfile":
         version = int(value.get("schema_version", 0))
         if version != PROFILE_SCHEMA_VERSION:
             raise ValueError(f"Unsupported profile schema version: {version}")
+        batch_reads = value.get(CONF_BATCH_READS, DEFAULT_BATCH_READS)
+        if type(batch_reads) is not bool:
+            raise ValueError("Batch reads must be a boolean")
         entities = [ModbusEntityDefinition.from_dict(item) for item in value.get("entities", [])]
         defaults = dict(value.get("defaults", {}))
         for order in ("byte_order", "word_order"):
@@ -212,6 +277,7 @@ class ModbusProfile:
             schema_version=version,
             defaults=defaults,
             entities=entities,
+            batch_reads=batch_reads,
         )
 
     def to_dict(self) -> dict[str, Any]:

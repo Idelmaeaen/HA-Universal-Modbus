@@ -24,11 +24,13 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_BATCH_READS,
     CONF_ENTITIES,
     CONF_REQUEST_DELAY_MS,
     CONF_SCAN_INTERVAL,
     CONF_SLAVE,
     CONF_TIMEOUT,
+    DEFAULT_BATCH_READS,
     DEFAULT_PORT,
     DEFAULT_REQUEST_DELAY_MS,
     DEFAULT_SCAN_INTERVAL,
@@ -95,6 +97,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
     for command in (
         websocket_get_editor_data,
         websocket_save_profile,
+        websocket_reorder_entities,
         websocket_write_value,
         websocket_save_hub,
         websocket_delete_hub,
@@ -129,6 +132,7 @@ def _entry_profile(entry) -> dict[str, Any]:
     profile.setdefault("manufacturer", "")
     profile.setdefault("model", "")
     profile.setdefault("description", "")
+    profile.setdefault(CONF_BATCH_READS, DEFAULT_BATCH_READS)
     profile.setdefault("defaults", {"byte_order": "big", "word_order": "big"})
     profile["entities"] = entities
     return profile
@@ -170,8 +174,16 @@ def websocket_get_editor_data(hass, connection, msg) -> None:
         coordinator = getattr(entry, "runtime_data", None) if active else None
         values = dict(getattr(coordinator, "data", None) or {})
         client = getattr(coordinator, "_client", None)
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, entry.entry_id)}
+        identifier = (DOMAIN, entry.entry_id)
+        device = next(
+            (
+                candidate
+                for candidate in dr.async_entries_for_config_entry(
+                    device_registry, entry.entry_id
+                )
+                if identifier in candidate.identifiers
+            ),
+            None,
         )
         entity_ids = {
             registry_entry.unique_id.removeprefix(f"{entry.entry_id}_"): registry_entry.entity_id
@@ -257,11 +269,43 @@ async def websocket_save_profile(hass, connection, msg) -> None:
     except (KeyError, TypeError, ValueError) as err:
         connection.send_error(msg["id"], "invalid_profile", str(err))
         return
+    _update_entry_profile(hass, entry, profile)
+    connection.send_result(msg["id"], {"profile": profile})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/editor/reorder",
+        vol.Required("entry_id"): str,
+        vol.Required("keys"): [str],
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_reorder_entities(hass, connection, msg) -> None:
+    """Reorder the current profile entities by their stable keys."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN:
+        connection.send_error(msg["id"], "entry_not_found", "Unknown config entry")
+        return
+    profile = _entry_profile(entry)
+    entities = {entity["key"]: entity for entity in profile["entities"]}
+    keys = msg["keys"]
+    if len(keys) != len(entities) or set(keys) != entities.keys():
+        connection.send_error(
+            msg["id"], "invalid_order", "Entity order must contain each current key once"
+        )
+        return
+    profile["entities"] = [entities[key] for key in keys]
+    _update_entry_profile(hass, entry, profile)
+    connection.send_result(msg["id"], {"profile": profile})
+
+
+def _update_entry_profile(hass, entry, profile: dict[str, Any]) -> None:
     options = dict(entry.options)
     options[CONF_ENTITIES] = profile["entities"]
     options["profile"] = profile
     hass.config_entries.async_update_entry(entry, options=options)
-    connection.send_result(msg["id"], {"profile": profile})
 
 
 @websocket_api.websocket_command(
@@ -312,7 +356,7 @@ async def websocket_write_value(hass, connection, msg) -> None:
             await coordinator.async_write_value(definition, value)
         elif definition.platform == "select":
             await coordinator.async_write_value(
-                definition, definition.options[str(msg["value"])]
+                definition, definition.select_write_code(str(msg["value"]))
             )
         else:
             raise ValueError("Unsupported writable platform")

@@ -23,10 +23,7 @@ class UniversalModbusSelect(UniversalModbusEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         value = (self.coordinator.data or {}).get(self.definition.key)
-        for option, raw_value in self.definition.options.items():
-            if raw_value == value:
-                return option
-        return None
+        return self.definition.select_option_for_value(value)
 
     @property
     def extra_state_attributes(self) -> dict[str, int | float] | None:
@@ -40,7 +37,7 @@ class UniversalModbusSelect(UniversalModbusEntity, SelectEntity):
         if not self.definition.writable:
             raise ValueError("Entity is read only")
         try:
-            value = self.definition.options[option]
+            value = self.definition.select_write_code(option)
         except KeyError as err:
             raise ValueError(f"Unsupported option: {option}") from err
         await self.coordinator.async_write_value(self.definition, value)

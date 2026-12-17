@@ -25,11 +25,13 @@ from .codec import (
     required_registers,
 )
 from .const import (
+    CONF_BATCH_READS,
     CONF_ENTITIES,
     CONF_REQUEST_DELAY_MS,
     CONF_SCAN_INTERVAL,
     CONF_SLAVE,
     CONF_TIMEOUT,
+    DEFAULT_BATCH_READS,
     DEFAULT_REQUEST_DELAY_MS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SLAVE,
@@ -71,7 +73,8 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.entry = entry
-        profile_defaults = entry.options.get("profile", {}).get("defaults", {})
+        profile = entry.options.get("profile", {})
+        profile_defaults = profile.get("defaults", {})
         entity_data = []
         for item in entry.options.get(CONF_ENTITIES, []):
             values = dict(item)
@@ -103,8 +106,12 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._operation_lock = asyncio.Lock()
         self._closing = False
         self._active_pulses: set[asyncio.Future[None]] = set()
-        self._read_batches = self._build_read_batches()
-        self._next_poll = dict.fromkeys(self._read_batches, 0)
+        self._poll_schedule = self._build_poll_schedule(
+            profile.get(CONF_BATCH_READS, DEFAULT_BATCH_READS)
+        )
+        self._next_poll = dict.fromkeys(
+            (interval for interval, _ in self._poll_schedule), 0
+        )
         self._force_refresh = False
         self.last_response_time_ms: int | None = None
         self.communication_error_count = 0
@@ -135,6 +142,22 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if table in {"holding_register", "input_register"}:
             count = max(count, required_registers(definition.data_type))
         return _ReadItem(definition, table, register, count)
+
+    def _build_poll_schedule(self, batch_reads: bool) -> list[tuple[int, _ReadBatch]]:
+        """Build the ordered requests and their polling intervals."""
+        if not batch_reads:
+            return [
+                (
+                    definition.scan_interval or self._scan_interval,
+                    self._single_batch(self._read_item(definition)),
+                )
+                for definition in self.entities
+            ]
+        return [
+            (interval, batch)
+            for interval, batches in self._build_read_batches().items()
+            for batch in batches
+        ]
 
     def _build_read_batches(self) -> dict[int, list[_ReadBatch]]:
         """Group contiguous reads by interval, unit ID and table."""
@@ -197,11 +220,16 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Home Assistant schedules coordinator refreshes on whole seconds
             # with a fixed offset to stagger them.
             now = int(self.hass.loop.time())
-            batches = []
+            due_intervals: set[int] = set()
             for interval, deadline in self._next_poll.items():
                 if self._force_refresh or deadline <= now:
-                    batches.extend(self._read_batches[interval])
+                    due_intervals.add(interval)
                     self._next_poll[interval] = now + interval
+            batches = [
+                batch
+                for interval, batch in self._poll_schedule
+                if interval in due_intervals
+            ]
             self._force_refresh = False
             try:
                 if batches or not self.entities:

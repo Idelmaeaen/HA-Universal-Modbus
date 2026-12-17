@@ -118,7 +118,7 @@ def _write_coordinator() -> UniversalModbusCoordinator:
     return coordinator
 
 
-def _polling_coordinator(entities):
+def _polling_coordinator(entities, *, batch_reads=True):
     coordinator = _write_coordinator()
     coordinator._operation_lock = asyncio.Lock()
     coordinator._closing = False
@@ -129,8 +129,10 @@ def _polling_coordinator(entities):
     coordinator.communication_error_count = 0
     coordinator.last_update_success = True
     coordinator._scan_interval = 5
-    coordinator._read_batches = coordinator._build_read_batches()
-    coordinator._next_poll = dict.fromkeys(coordinator._read_batches, 0)
+    coordinator._poll_schedule = coordinator._build_poll_schedule(batch_reads)
+    coordinator._next_poll = dict.fromkeys(
+        (interval for interval, _ in coordinator._poll_schedule), 0
+    )
     coordinator._force_refresh = False
     coordinator.updates = []
     coordinator.async_update_listeners = lambda: coordinator.updates.append(coordinator.data)
@@ -209,14 +211,54 @@ def test_polling_batches_use_unit_ids_and_independent_intervals() -> None:
     asyncio.run(poll())
 
 
+def test_unbatched_polling_reads_due_entities_in_profile_order() -> None:
+    coordinator = _polling_coordinator(
+        [
+            _coil("first", "First", 11, scan_interval=2),
+            _coil("second", "Second", 50, unit_id=255),
+            _coil("third", "Third", 10, scan_interval=2),
+            _coil("fourth", "Fourth", 51, unit_id=255),
+        ],
+        batch_reads=False,
+    )
+    expected_calls = [
+        ("read_coils", (11, 1, 10), {}),
+        ("read_coils", (50, 1, 255), {}),
+        ("read_coils", (10, 1, 10), {}),
+        ("read_coils", (51, 1, 255), {}),
+    ]
+
+    async def poll():
+        coordinator.data = await coordinator._async_update_data()
+        assert coordinator._client.calls == expected_calls
+
+        coordinator._client.calls.clear()
+        coordinator.hass.loop.time = lambda: 102.05
+        coordinator.data = await coordinator._async_update_data()
+        assert coordinator._client.calls == [expected_calls[0], expected_calls[2]]
+        assert len(coordinator.data) == 4
+        assert coordinator._next_poll == {2: 104, 5: 105}
+
+        coordinator._client.calls.clear()
+        coordinator._force_refresh = True
+        await coordinator._async_update_data()
+        assert coordinator._client.calls == expected_calls
+
+    asyncio.run(poll())
+
+
 @pytest.mark.parametrize(
     ("byte_order", "word_order", "registers", "expected"),
     [("big", "big", [0x0041], "A"), ("little", "little", [0x00A4, 0xC357], "Wä")],
 )
-def test_input_register_poll_decodes_text_alongside_numeric_values(
-    byte_order, word_order, registers, expected
+@pytest.mark.parametrize(
+    ("table", "method"),
+    [("holding_register", "read_holding_registers"), ("input_register", "read_input_registers")],
+)
+def test_register_poll_decodes_text_alongside_numeric_values(
+    table, method, byte_order, word_order, registers, expected
 ) -> None:
-    fields = {"platform": "sensor", "table": "input_register"}
+    fields = {"platform": "sensor", "table": table}
     text = ModbusEntityDefinition.from_dict(
         dict(
             fields, key="text", name="Text", register=10, data_type="string",
@@ -229,13 +271,13 @@ def test_input_register_poll_decodes_text_alongside_numeric_values(
     coordinator = _polling_coordinator([text, number])
 
     def read(address, *, count, device_id):
-        coordinator._client._record("read_input_registers", address, count, device_id)
+        coordinator._client._record(method, address, count, device_id)
         return SimpleNamespace(isError=lambda: False, registers=[*registers, 123])
 
-    coordinator._client.read_input_registers = read
+    setattr(coordinator._client, method, read)
 
     assert asyncio.run(coordinator._async_update_data()) == {"text": expected, "number": 123}
-    assert coordinator._client.calls == [("read_input_registers", (10, len(registers) + 1, 10), {})]
+    assert coordinator._client.calls == [(method, (10, len(registers) + 1, 10), {})]
 
 
 def test_hub_pause_applies_to_polling_retries_writes_and_feedback(monkeypatch) -> None:

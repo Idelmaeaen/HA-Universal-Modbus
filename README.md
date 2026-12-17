@@ -100,7 +100,7 @@ Open **Universal Modbus** in the Home Assistant sidebar. From there you can:
 - Add, edit, select, disable, and delete hubs
 - Configure connection details and device metadata
 - Add, duplicate, edit, and delete entities
-- Sort entities and open their Home Assistant entity pages
+- Change the saved entity order, sort the table by column, and open Home Assistant entity pages
 - Keep the selected hub when the page is reloaded or opened again
 - Scroll the entity table horizontally on narrow mobile screens
 - View connection status, response time, communication errors, and the last
@@ -129,11 +129,30 @@ format.
 Use **Add entity** above the table. Long entity names wrap, and live value and
 diagnostic updates preserve the table while you scroll.
 
-Click a column heading to sort, and click it again to reverse the order. Use
-**Profile order** to restore the default order from the device profile. Turn on
+Use **Edit profile order** above the table, move entries with the up and down
+arrows, and select **Save** to store the order in the profile. Click a column
+heading to sort the table, and click it again to reverse the order. Use
+**Profile order** to show the saved order again. Turn on
 **Show data type** to add a sortable data type column. The browser remembers the
 sort and column visibility for each hub. Next to a register address, **R** marks
 read-only access and **R/W** marks read and write access.
+
+### Modbus polling order
+
+Find **Batch Modbus reads** under **Edit hub → Communication**. It is enabled
+by default, including for existing profiles. When enabled, the integration
+combines contiguous reads with the same Unit ID, register area, and scan
+interval into a single request where possible.
+
+Turn it off when a device needs a specific polling sequence. Each poll reads
+the due entities individually in the saved profile order. Each entity keeps its
+configured interval, so a sequence that must run together should use the same
+interval. An entity that spans several registers still reads them in one
+request. Column sorting only affects the display.
+
+The setting is stored as the optional top-level boolean `batch_reads` in
+profile JSON and travels with profile and hub exports. Set it to `false` to
+follow the order of the `entities` array.
 
 ### Screenshots
 
@@ -170,7 +189,7 @@ controls the formatting of its own controls.
 Set the Unit ID and scan interval in the **Modbus** section of the entity
 editor. A blank field inherits the corresponding hub default, including in
 profiles created before version 1.4.0. Entities with the same effective
-interval are polled together.
+interval become due together.
 
 For a Modbus TCP-to-RTU gateway, create one hub using the gateway's host and
 port. Assign the downstream Unit ID to each entity. For example, set a pump's
@@ -192,7 +211,7 @@ history, dashboards, and automations.
 | --- | --- | --- | --- |
 | Coil | `0x01 Read Coils` | Read/write | `bool` |
 | Discrete input | `0x02 Read Discrete Inputs` | Read-only | `bool` |
-| Holding register | `0x03 Read Holding Registers` | Read/write | `bool` and numeric types |
+| Holding register | `0x03 Read Holding Registers` | Read/write | `bool`, numeric types, and `string` (read-only sensor) |
 | Input register | `0x04 Read Input Registers` | Read-only | `bool`, numeric types, and `string` (sensor only) |
 
 The register-area selectors show these Modbus function names so they can be
@@ -203,11 +222,13 @@ requested count; a separate read mode is therefore not required.
 `bool`, `int16`, and `uint16` use one bit or register. `int32`, `uint32`, and
 `float32` use two registers. `int64` and `uint64` use four registers.
 
-For a text sensor, select `string` and set **Register count** (`count` in a
-JSON profile) to the number of consecutive input registers that hold the
-text. Each register carries two bytes, and the count can be 1–125. The
-integration applies the configured byte and word order, removes leading and
-trailing null bytes, and decodes the text as UTF-8, which includes ASCII.
+For a text sensor, choose **Sensor** as the entity type and select
+`0x03 Read Holding Registers` or `0x04 Read Input Registers`. Select `string`
+and set **Register count** (`count` in a JSON profile) to the number of
+consecutive registers that hold the text. Each register carries two bytes,
+and the count can be 1–125. The integration applies the configured byte and
+word order, removes leading and trailing null bytes, and decodes the text as
+UTF-8, which includes ASCII.
 
 ### Addressing and conversion
 
@@ -241,6 +262,24 @@ entity's `raw_value` attribute contains `2`. Choosing **Stufe 3** writes `3`
 to the configured register. Use the codes from your device's register map. If
 each stage has an adjustable percentage, use a separate sensor for the
 percentage so the select labels stay stable.
+
+When several register codes represent the same state, put them in the option's
+`read` list. Set `write` to the code sent when that option is selected. Omit
+`write` for a read-only entity. The original single-code syntax still works
+and can be mixed with grouped options.
+
+```json
+{
+  "Frei": 65,
+  "Belegt": 66,
+  "Belegt, lädt": {"read": [67, 68], "write": 67},
+  "Fehler": {"read": [69, 70], "write": 69}
+}
+```
+
+Both `67` and `68` display **Belegt, lädt**. Selecting it from another option
+writes `67`. Each grouped read code must belong to just one option. Use the
+write codes specified by your device's register map.
 
 ### Write modes
 

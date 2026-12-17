@@ -16,12 +16,14 @@ from homeassistant.core import callback
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
 
 from .const import (
+    CONF_BATCH_READS,
     CONF_ENTITIES,
     CONF_PROFILE_JSON,
     CONF_REQUEST_DELAY_MS,
     CONF_SCAN_INTERVAL,
     CONF_SLAVE,
     CONF_TIMEOUT,
+    DEFAULT_BATCH_READS,
     DEFAULT_PORT,
     DEFAULT_REQUEST_DELAY_MS,
     DEFAULT_SCAN_INTERVAL,
@@ -167,6 +169,7 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
                 model=user_input.get("model", ""),
                 description=user_input.get("description", ""),
             )
+            profile[CONF_BATCH_READS] = user_input.get(CONF_BATCH_READS, profile[CONF_BATCH_READS])
             profile["defaults"].update(
                 byte_order=user_input["byte_order"],
                 word_order=user_input["word_order"],
@@ -181,6 +184,7 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
                     vol.Optional("manufacturer", default=profile["manufacturer"]): str,
                     vol.Optional("model", default=profile["model"]): str,
                     vol.Optional("description", default=profile["description"]): str,
+                    vol.Optional(CONF_BATCH_READS, default=profile[CONF_BATCH_READS]): bool,
                     vol.Required(
                         "byte_order", default=profile["defaults"]["byte_order"]
                     ): vol.In(ORDERS),
@@ -352,6 +356,7 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
             "manufacturer": stored.get("manufacturer", ""),
             "model": stored.get("model", ""),
             "description": stored.get("description", ""),
+            CONF_BATCH_READS: stored.get(CONF_BATCH_READS, DEFAULT_BATCH_READS),
             "defaults": self._profile_defaults(stored.get("defaults"), entities),
             "entities": entities,
         }
@@ -565,9 +570,18 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
 
         coil_sensor = platform == "sensor" and user_input["table"] == "coil"
         options = {} if coil_sensor else json.loads(user_input.get("options_json") or "{}")
-        if platform == "select" and not isinstance(options, dict):
-            raise ValueError("Select options must be an object")
-        if platform in {"sensor", "binary_sensor"} and not isinstance(options, (dict, list)):
+        if platform == "select":
+            if not isinstance(options, dict):
+                raise ValueError("Select options must be an object")
+            options = {
+                label: option if isinstance(option, dict) else int(option)
+                for label, option in options.items()
+            }
+        elif isinstance(options, dict):
+            options = {str(raw): str(label) for raw, label in options.items()}
+        elif isinstance(options, list):
+            options = [str(item) for item in options]
+        else:
             raise ValueError("Sensor options must be an object or list")
         device_class = user_input.get("device_class") or None
         if coil_sensor and device_class == "enum":
@@ -611,6 +625,6 @@ class UniversalModbusOptionsFlow(config_entries.OptionsFlow):
                 "minimum": user_input.get("minimum", 0.0),
                 "maximum": user_input.get("maximum", 100.0),
                 "step": user_input.get("step", 1.0),
-                "options": {str(label): int(raw) for label, raw in options.items()} if platform == "select" else ({str(raw): str(label) for raw, label in options.items()} if isinstance(options, dict) else [str(item) for item in options]),
+                "options": options,
             }
         )

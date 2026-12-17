@@ -7,7 +7,7 @@ from inspect import unwrap
 from pathlib import Path
 import sys
 import types
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import voluptuous as vol
@@ -82,6 +82,56 @@ def test_init_exposes_all_options_flow_steps() -> None:
     ]
 
 
+def test_batch_reads_defaults_to_enabled_and_preserves_explicit_false() -> None:
+    profile = {"schema_version": 1, "name": "Boiler", "entities": []}
+    assert frontend._validated_profile(profile)["batch_reads"] is True
+    unbatched = frontend._validated_profile({**profile, "batch_reads": False})
+    assert unbatched["batch_reads"] is False
+    with pytest.raises(ValueError, match="boolean"):
+        frontend._validated_profile({**profile, "batch_reads": "false"})
+
+    class TestOptionsFlow(UniversalModbusOptionsFlow):
+        @property
+        def config_entry(self):
+            return types.SimpleNamespace(title="Boiler", options={"profile": unbatched})
+
+    flow = TestOptionsFlow()
+    flow.async_show_form = lambda **kwargs: kwargs
+    flow.async_create_entry = lambda **kwargs: kwargs["data"]
+    schema = asyncio.run(flow.async_step_profile_info())["data_schema"]
+    assert schema({})["batch_reads"] is False
+    options = asyncio.run(flow.async_step_profile_info(schema({"batch_reads": True})))
+    assert options["profile"]["batch_reads"] is True
+
+
+def test_reorder_saves_current_entities_and_preserves_profile_settings() -> None:
+    flow = _flow()
+    entities = [
+        flow._entity_from_input(_entity_input(register=register), key).to_dict()
+        for key, register in (("first", 10), ("second", 11))
+    ]
+    entry = types.SimpleNamespace(
+        domain=frontend.DOMAIN,
+        title="Boiler",
+        options={"entities": entities, "profile": {"batch_reads": False}},
+    )
+    hass = types.SimpleNamespace(config_entries=Mock(async_get_entry=Mock(return_value=entry)))
+    connection = Mock()
+    reorder = unwrap(frontend.websocket_reorder_entities)
+    msg = {"id": 1, "entry_id": "boiler"}
+
+    asyncio.run(reorder(hass, connection, {**msg, "keys": ["first", "first"]}))
+    connection.send_error.assert_called_once()
+    hass.config_entries.async_update_entry.assert_not_called()
+
+    asyncio.run(reorder(hass, connection, {**msg, "keys": ["second", "first"]}))
+    options = hass.config_entries.async_update_entry.call_args.kwargs["options"]
+    assert options["entities"] == entities[::-1]
+    assert options["profile"]["entities"] == entities[::-1]
+    assert options["profile"]["batch_reads"] is False
+    connection.send_result.assert_called_once_with(1, {"profile": options["profile"]})
+
+
 def test_register_areas_use_modbus_read_function_names() -> None:
     expected = {
         "coil": "0x01 Read Coils",
@@ -125,12 +175,13 @@ def test_register_sensor_keeps_enum_options() -> None:
     assert entity.device_class == "enum"
 
 
-def test_string_sensor_options_save_and_reopen_register_count() -> None:
+@pytest.mark.parametrize("table", ["holding_register", "input_register"])
+def test_string_sensor_options_save_and_reopen_register_count(table) -> None:
     flow = _flow()
     flow.async_show_form = lambda **kwargs: kwargs
     flow._entities = lambda: []
     flow._save = lambda entities: entities
-    values = _entity_input(table="input_register", data_type="string")
+    values = _entity_input(table=table, data_type="string")
 
     details = asyncio.run(flow.async_step_add_entity(values))["data_schema"]
     assert _schema_keys(details) == {"count", "icon"}
@@ -139,6 +190,7 @@ def test_string_sensor_options_save_and_reopen_register_count() -> None:
         details({"count": 126})
 
     saved, = asyncio.run(flow.async_step_add_entity_details(details({"count": 5})))
+    assert saved["table"] == table
     assert saved["count"] == 5
     assert saved["options"] == {}
     assert saved["device_class"] is None
@@ -147,7 +199,7 @@ def test_string_sensor_options_save_and_reopen_register_count() -> None:
     assert edited({})["count"] == 5
 
 
-@pytest.mark.parametrize("overrides", [{"table": "holding_register"}, {"platform": "number"}])
+@pytest.mark.parametrize("overrides", [{"table": "coil"}, {"platform": "number"}])
 def test_string_sensor_reports_unsupported_selection_in_base_form(overrides) -> None:
     flow = _flow()
     flow.async_show_form = lambda **kwargs: kwargs
@@ -157,6 +209,26 @@ def test_string_sensor_reports_unsupported_selection_in_base_form(overrides) -> 
 
     assert result["step_id"] == "add_entity"
     assert result["errors"] == {"data_type": "invalid_string_type"}
+
+
+def test_profile_editor_validates_holding_register_string_as_read_only() -> None:
+    entity = {
+        "key": "status",
+        "name": "Status",
+        "platform": "sensor",
+        "table": "holding_register",
+        "register": 10,
+        "data_type": "string",
+        "count": 5,
+    }
+    profile = {"name": "Device", "schema_version": 1, "entities": [entity]}
+
+    saved, = frontend._validated_profile(profile)["entities"]
+    assert (saved["data_type"], saved["count"], saved["writable"]) == ("string", 5, False)
+
+    for settings in ({"writable": True}, {"write_mode": "multiple"}):
+        with pytest.raises(ValueError, match="read-only"):
+            frontend._validated_profile({**profile, "entities": [entity | settings]})
 
 
 def test_select_and_binary_sensor_options_are_unchanged() -> None:
@@ -173,6 +245,66 @@ def test_select_and_binary_sensor_options_are_unchanged() -> None:
         "0": "Off",
         "1": "On",
     }
+
+
+def test_grouped_select_round_trips_through_the_profile_editor() -> None:
+    mapping = {"Free": 65, "Charging": {"read": [67, 68], "write": 68}}
+    entity = _flow()._entity_from_input(
+        _entity_input(
+            platform="select", table="holding_register", data_type="uint16",
+            device_class=None, options_json='{"Free": 65, "Charging": {"read": [67, 68], "write": 68}}',
+        ),
+        "status",
+    )
+    profile = frontend._validated_profile(
+        {"schema_version": 1, "name": "Device", "entities": [entity.to_dict()]}
+    )
+    coordinator = types.SimpleNamespace(
+        entities=[entity], data={"status": 67}, async_write_value=AsyncMock()
+    )
+    entry = types.SimpleNamespace(
+        domain=frontend.DOMAIN, title="Device", disabled_by=None, runtime_data=coordinator,
+        options={"entities": profile["entities"]},
+    )
+    assert frontend._entry_profile(entry)["entities"][0]["options"] == mapping
+
+    hass = types.SimpleNamespace(config_entries=Mock(async_get_entry=Mock(return_value=entry)))
+    connection = Mock()
+    asyncio.run(unwrap(frontend.websocket_write_value)(
+        hass, connection, {"id": 1, "entry_id": "device", "key": "status", "value": "Charging"}
+    ))
+    coordinator.async_write_value.assert_awaited_once_with(entity, 68)
+    connection.send_result.assert_called_once_with(1, {"value": 67})
+
+
+@pytest.mark.parametrize(
+    ("options_json", "message"),
+    [
+        ('{"Charging": {"read": [], "write": 67}}', "read codes"),
+        ('{"Charging": {"read": [67, true], "write": 67}}', "read codes"),
+        ('{"Charging": {"read": [67, 68]}}', "write code"),
+        ('{"Charging": {"read": [67, 68], "write": 67.5}}', "write code"),
+        ('{"Charging": {"read": [67, 67], "write": 67}}', "must be unique"),
+        ('{"Other": 68, "Charging": {"read": [67, 68], "write": 67}}', "must be unique"),
+    ],
+)
+def test_grouped_select_rejects_invalid_codes(options_json, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        _flow()._entity_from_input(
+            _entity_input(platform="select", device_class=None, options_json=options_json),
+            "status",
+        )
+
+
+def test_read_only_grouped_select_does_not_require_a_write_code() -> None:
+    entity = _flow()._entity_from_input(
+        _entity_input(
+            platform="select", device_class=None, read_only=True,
+            options_json='{"Charging": {"read": [67, 68]}}',
+        ),
+        "status",
+    )
+    assert entity.select_option_for_value(68) == "Charging"
 
 
 def test_advanced_formula_fields_follow_checkbox_and_entity_type() -> None:
@@ -323,20 +455,35 @@ def test_disabled_hub_keeps_profile_in_editor_and_rejects_writes(monkeypatch) ->
         async_get_entry=lambda entry_id: paused,
     ))
     connection = Mock()
-    monkeypatch.setattr(frontend.dr, "async_get", lambda _hass: Mock(
-        async_get_device=Mock(return_value=None),
-    ))
+    device_registry = Mock(spec_set=[])
+    paused_device = types.SimpleNamespace(
+        id="paused-device", identifiers={(frontend.DOMAIN, paused.entry_id)},
+    )
+    unrelated_device = types.SimpleNamespace(
+        id="unrelated-device", identifiers={("other_domain", "unrelated")},
+    )
+    devices = {
+        paused.entry_id: [unrelated_device, paused_device],
+        active.entry_id: [unrelated_device],
+    }
+    monkeypatch.setattr(frontend.dr, "async_get", lambda _hass: device_registry)
+    monkeypatch.setattr(
+        frontend.dr, "async_entries_for_config_entry",
+        lambda _registry, entry_id: devices[entry_id],
+    )
     monkeypatch.setattr(frontend.er, "async_get", lambda _hass: Mock())
     monkeypatch.setattr(frontend.er, "async_entries_for_config_entry", lambda *_args: [])
 
     unwrap(frontend.websocket_get_editor_data)(hass, connection, {"id": 1})
     disabled_hub, active_hub = connection.send_result.call_args.args[1]["entries"]
     assert disabled_hub["disabled"] is True
+    assert disabled_hub["device_id"] == "paused-device"
     assert disabled_hub["hub"] == paused.data
     assert disabled_hub["profile"]["entities"][0]["key"] == "status"
     assert disabled_hub["values"] == {}
     assert disabled_hub["error"] is None
     assert active_hub["disabled"] is False
+    assert active_hub["device_id"] is None
     assert active_hub["values"] == {"status": True}
 
     asyncio.run(unwrap(frontend.websocket_write_value)(

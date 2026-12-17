@@ -5,6 +5,7 @@ from __future__ import annotations
 DOMAIN = "universal_modbus"
 PLATFORMS = ["sensor", "binary_sensor", "switch", "button", "number", "select"]
 
+CONF_BATCH_READS = "batch_reads"
 CONF_ENTITIES = "entities"
 CONF_PROFILE_NAME = "profile_name"
 CONF_PROFILE_JSON = "profile_json"
@@ -13,6 +14,7 @@ CONF_SCAN_INTERVAL = "scan_interval"
 CONF_SLAVE = "slave"
 CONF_TIMEOUT = "timeout"
 
+DEFAULT_BATCH_READS = True
 DEFAULT_PORT = 502
 DEFAULT_REQUEST_DELAY_MS = 0
 DEFAULT_SCAN_INTERVAL = 5

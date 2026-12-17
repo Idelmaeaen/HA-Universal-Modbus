@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -82,3 +84,35 @@ def test_select_orders_labels_by_modbus_code() -> None:
     select = UniversalModbusSelect(_coordinator(2), definition)
     assert select.options == ["Disabled", "OK", "Warning", "Alarm"]
     assert select.current_option == "Warning"
+
+
+def test_select_reads_grouped_codes_and_writes_the_explicit_code() -> None:
+    definition = ModbusEntityDefinition.from_dict(
+        {
+            "key": "status",
+            "name": "Status",
+            "platform": "select",
+            "table": "holding_register",
+            "register": 0,
+            "writable": True,
+            "options": {
+                "Alarm": 70,
+                "Charging": {"read": [68, 67], "write": 68},
+                "Free": 65,
+            },
+        }
+    )
+    coordinator = _coordinator(67)
+    coordinator.async_write_value = AsyncMock()
+    select = UniversalModbusSelect(coordinator, definition)
+
+    assert select.options == ["Free", "Charging", "Alarm"]
+    for code in (67, 68):
+        coordinator.data["status"] = code
+        assert select.current_option == "Charging"
+        assert select.extra_state_attributes == {"raw_value": code}
+    coordinator.data["status"] = 71
+    assert select.current_option is None
+
+    asyncio.run(select.async_select_option("Charging"))
+    coordinator.async_write_value.assert_awaited_once_with(definition, 68)

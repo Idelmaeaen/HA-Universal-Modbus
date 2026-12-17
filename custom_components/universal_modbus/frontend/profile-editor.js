@@ -82,8 +82,7 @@ class UniversalModbusPanel extends HTMLElement {
     this._data = null;
     this._entryId = null;
     this._editingIndex = null;
-    this._removeOnCancelIndex = null;
-    this._regenerateKeyOnSave = false;
+    this._duplicateSourceKey = null;
     this._draft = null;
     this._busy = false;
     this._refreshing = false;
@@ -554,7 +553,9 @@ class UniversalModbusPanel extends HTMLElement {
       }));
     }));
     this.shadowRoot.querySelectorAll(".edit").forEach((button) => button.addEventListener("click", () => this._openEditor(Number(button.dataset.index))));
-    this.shadowRoot.querySelectorAll(".duplicate").forEach((button) => button.addEventListener("click", () => this._duplicate(Number(button.dataset.index))));
+    this.shadowRoot.querySelectorAll(".duplicate").forEach((button) => {
+      button.addEventListener("click", () => this._openEditor(Number(button.dataset.index), true));
+    });
     this.shadowRoot.querySelectorAll(".delete").forEach((button) => button.addEventListener("click", () => this._delete(Number(button.dataset.index))));
     this._wireValueControls(this.shadowRoot);
     this._restoreScrollPositions(scrollPositions);
@@ -877,11 +878,16 @@ class UniversalModbusPanel extends HTMLElement {
     return { name: "", key: "", platform: "sensor", table: "holding_register", register: 0, data_type: "int16", count: 1, scale: 1, offset: 0, advanced_calculation: false, read_formula: DEFAULT_READ_FORMULA, write_formula: DEFAULT_WRITE_FORMULA, unit: "", icon: "", device_class: "", state_class: "", display_precision: null, byte_order: defaults.byte_order || "big", word_order: defaults.word_order || "big", writable: false, write_mode: "auto", feedback_table: "", feedback_register: 0, command_on: 1, command_off: 0, pulse_ms: 0, minimum: 0, maximum: 100, step: 1, options: {} };
   }
 
-  _openEditor(index = null, removeOnCancel = false, regenerateKeyOnSave = false) {
-    this._editingIndex = index;
-    this._removeOnCancelIndex = removeOnCancel ? index : null;
-    this._regenerateKeyOnSave = regenerateKeyOnSave;
-    this._draft = { ...this._defaults(), ...(index === null ? {} : this._entry.profile.entities[index]) };
+  _openEditor(index = null, duplicate = false) {
+    const entities = this._entry.profile.entities;
+    const source = index === null ? null : entities[index];
+    this._editingIndex = duplicate ? null : index;
+    this._duplicateSourceKey = duplicate ? source.key : null;
+    this._draft = { ...this._defaults(), ...structuredClone(source) };
+    if (duplicate) {
+      this._draft.name = this._duplicateName(source.name, entities);
+      this._draft.key = this._uniqueEntityKey(this._draft.name, entities);
+    }
     this._renderEditor();
   }
 
@@ -947,13 +953,13 @@ class UniversalModbusPanel extends HTMLElement {
   }
 
   _wireKeyPreview(root) {
-    if (!this._regenerateKeyOnSave) return;
+    if (this._duplicateSourceKey === null) return;
     const nameInput = root.querySelector("#name");
     const keyInput = root.querySelector('[name="key"]');
     const keyPreview = root.querySelector("#key_preview");
     if (!nameInput || !keyInput || !keyPreview) return;
     const update = () => {
-      const key = this._uniqueEntityKey(nameInput.value, this._entry.profile.entities || [], this._editingIndex);
+      const key = this._uniqueEntityKey(nameInput.value, this._entry.profile.entities);
       keyInput.value = key;
       keyPreview.value = key;
       this._draft.key = key;
@@ -961,7 +967,7 @@ class UniversalModbusPanel extends HTMLElement {
     nameInput.addEventListener("input", update);
     update();
   }
-  _renderEditor(error = "") {
+  _renderEditor() {
     const d = this._draft;
     const bitArea = ["coil", "discrete_input"].includes(d.table);
     const stringSupported = d.platform === "sensor" && ["holding_register", "input_register"].includes(d.table);
@@ -1006,18 +1012,26 @@ class UniversalModbusPanel extends HTMLElement {
       ? `${this._textarea("read_formula", this._t("Read formula", "Leseformel"))}${readOnlyPlatform ? this._textarea("write_formula", this._t("Write formula", "Schreibformel")) : ""}<div class="field full formula-help">${this._escape(formulaHelp)}</div>`
       : "";
     const advancedSection = `<section class="group"><h3 class="group-title">${this._t("Calculation", "Berechnung")}</h3><div class="group-grid">${this._checkbox("advanced_calculation", this._t("Advanced calculation", "Erweiterte Berechnung"), d.advanced_calculation)}${formulaFields}</div></section>`;
+    const title = this._duplicateSourceKey !== null
+      ? this._t("Duplicate entity", "Entit\u00E4t duplizieren")
+      : this._editingIndex === null
+        ? this._t("Add entity", "Entit\u00E4t hinzuf\u00FCgen")
+        : this._t("Edit entity", "Entit\u00E4t bearbeiten");
     const uniqueId = this._entryId || this._t("Generated when saved", "Wird beim Speichern erzeugt");
     const identity = `${this._field("name", this._t("Name", "Name"), "text", "required")}${this._readonlyField("key_preview", "key", d.key || this._t("Generated when saved", "Wird beim Speichern erzeugt"))}${this._readonlyField("unique_id", "unique_id", uniqueId)}<input name="key" type="hidden" value="${this._escape(d.key || "")}">`;
     const dialog = document.createElement("div"); dialog.className = "modal-backdrop";
-    dialog.innerHTML = `<div class="dialog"><h2>${this._editingIndex === null ? this._t("Add entity", "Entit\u00E4t hinzuf\u00FCgen") : this._t("Edit entity", "Entit\u00E4t bearbeiten")}</h2><form>${error ? `<div class="error">${this._escape(error)}</div>` : ""}<div class="grid">${identity}<section class="group"><h3 class="group-title">Modbus</h3><div class="group-grid">${this._field("unit_id", "Unit ID", "number", `min="0" max="${MAX_UNIT_ID}" placeholder="${this._t("Hub default", "Hub-Standard")}"`)}${this._field("scan_interval", this._t("Scan interval (s)", "Abfrageintervall (s)"), "number", `min="1" placeholder="${this._t("Hub default", "Hub-Standard")}"`)}${this._select("table", this._t("Register area", "Bereich"), TABLES)}${this._field("register", this._t("Register", "Register"), "number", 'min="0" required')}${this._select("data_type", this._t("Data type", "Datentyp"), dataTypes)}${modbusDetails}</div></section><section class="group"><h3 class="group-title">${this._t("Properties", "Eigenschaften")}</h3><div class="group-grid">${properties}</div></section></div><div class="buttons"><button type="button" class="button secondary cancel">${this._t("Cancel", "Abbrechen")}</button><button type="submit" class="button primary">${this._t("Save", "Speichern")}</button></div></form></div>`;
+    dialog.innerHTML = `<div class="dialog"><h2>${title}</h2><form><div class="error" role="alert" hidden></div><div class="grid">${identity}<section class="group"><h3 class="group-title">Modbus</h3><div class="group-grid">${this._field("unit_id", "Unit ID", "number", `min="0" max="${MAX_UNIT_ID}" placeholder="${this._t("Hub default", "Hub-Standard")}"`)}${this._field("scan_interval", this._t("Scan interval (s)", "Abfrageintervall (s)"), "number", `min="1" placeholder="${this._t("Hub default", "Hub-Standard")}"`)}${this._select("table", this._t("Register area", "Bereich"), TABLES)}${this._field("register", this._t("Register", "Register"), "number", 'min="0" required')}${this._select("data_type", this._t("Data type", "Datentyp"), dataTypes)}${modbusDetails}</div></section><section class="group"><h3 class="group-title">${this._t("Properties", "Eigenschaften")}</h3><div class="group-grid">${properties}</div></section></div><div class="buttons"><button type="button" class="button secondary cancel">${this._t("Cancel", "Abbrechen")}</button><button type="submit" class="button primary">${this._t("Save", "Speichern")}</button></div></form></div>`;
     if (!text) dialog.querySelector(".grid").insertAdjacentHTML("beforeend", advancedSection);
     this.shadowRoot.querySelector(".modal-backdrop")?.remove(); this.shadowRoot.appendChild(dialog);
-    dialog.querySelector(".cancel").addEventListener("click", () => this._cancelEditor());
+    dialog.querySelector(".cancel").addEventListener("click", () => this._closeEditor());
     this._wireIconPicker(dialog);
     this._wireKeyPreview(dialog);
     ["platform", "table", "data_type", "feedback_table", "device_class"].forEach((name) => dialog.querySelector(`[name="${name}"]`)?.addEventListener("change", () => { const previousPlatform = this._draft.platform; this._draft = this._readForm(dialog.querySelector("form"), false); if (this._draft.platform !== previousPlatform) { this._draft.device_class = null; this._draft.state_class = null; this._draft.unit = null; } if (["coil", "discrete_input"].includes(this._draft.table)) this._draft.data_type = "bool"; this._renderEditor(); }));
     dialog.querySelector('[name="advanced_calculation"]')?.addEventListener("change", () => { this._draft = this._readForm(dialog.querySelector("form"), false); this._renderEditor(); });
-    dialog.querySelector("form").addEventListener("submit", (event) => { event.preventDefault(); this._saveEntity(this._readForm(event.target, true)); });
+    dialog.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      this._saveEntity(event.currentTarget);
+    });
   }
   _readForm(form, includeOptions) {
     const data = { ...this._draft };
@@ -1064,22 +1078,41 @@ class UniversalModbusPanel extends HTMLElement {
   }
 
 
-  async _cancelEditor() {
-    const index = this._removeOnCancelIndex;
-    this._removeOnCancelIndex = null;
+  _closeEditor() {
     this.shadowRoot.querySelector(".modal-backdrop")?.remove();
-    if (index === null) return;
-    const profile = structuredClone(this._entry.profile);
-    profile.entities.splice(index, 1);
-    try { await this._saveProfile(profile); this._render(); } catch (err) { alert(err.message || String(err)); }
+    this._editingIndex = null;
+    this._duplicateSourceKey = null;
+    this._draft = null;
   }
-  async _saveEntity(entity) {
+
+  async _saveEntity(form) {
+    const dialog = form.closest(".modal-backdrop");
+    if (dialog.inert) return;
+    dialog.inert = true;
     try {
-      const profile = structuredClone(this._entry.profile); const entities = profile.entities || [];
-      if (this._editingIndex === null) entities.push(entity); else entities[this._editingIndex] = entity;
-      if (this._regenerateKeyOnSave) entity.key = this._uniqueEntityKey(entity.name, entities, this._editingIndex);
-      profile.entities = entities; await this._saveProfile(profile); this._removeOnCancelIndex = null; this._regenerateKeyOnSave = false; this.shadowRoot.querySelector(".modal-backdrop")?.remove(); this._render();
-    } catch (err) { this._renderEditor(err.message || String(err)); }
+      const entity = this._readForm(form, true);
+      const profile = structuredClone(this._entry.profile);
+      const entities = profile.entities;
+      if (this._duplicateSourceKey !== null) {
+        entity.key = this._uniqueEntityKey(entity.name, entities);
+        const sourceIndex = entities.findIndex((item) => item.key === this._duplicateSourceKey);
+        entities.splice(sourceIndex === -1 ? entities.length : sourceIndex + 1, 0, entity);
+      } else if (this._editingIndex === null) {
+        entities.push(entity);
+      } else {
+        entities[this._editingIndex] = entity;
+      }
+      await this._saveProfile(profile);
+    } catch (err) {
+      const error = form.querySelector(".error");
+      error.textContent = err.message || String(err);
+      error.hidden = false;
+      return;
+    } finally {
+      dialog.inert = false;
+    }
+    this._closeEditor();
+    this._render();
   }
 
 
@@ -1092,7 +1125,7 @@ class UniversalModbusPanel extends HTMLElement {
     const profile = structuredClone(this._entry.profile);
     const used = new Set();
     profile.entities = (profile.entities || []).map((entity) => {
-      const key = this._uniqueEntityKey(entity.name, [], null, used);
+      const key = this._uniqueEntityKey(entity.name, [], used);
       used.add(key);
       return { ...entity, key };
     });
@@ -1106,24 +1139,8 @@ class UniversalModbusPanel extends HTMLElement {
   }
 
 
-  async _duplicate(index) {
-    const source = this._entry.profile.entities[index];
-    const profile = structuredClone(this._entry.profile);
-    const entities = profile.entities || [];
-    const copyName = this._duplicateName(source.name, entities);
-    const duplicate = { ...structuredClone(source), name: copyName, key: this._uniqueEntityKey(copyName, entities) };
-    entities.splice(index + 1, 0, duplicate);
-    profile.entities = entities;
-    try {
-      await this._saveProfile(profile);
-      this._render();
-      this._openEditor(index + 1, true, true);
-    } catch (err) { alert(err.message || String(err)); }
-  }
-
-
-  _uniqueEntityKey(name, entities, excludeIndex = null, existingKeys = null) {
-    const existing = existingKeys || new Set(entities.filter((_entity, index) => index !== excludeIndex).map((entity) => entity.key).filter(Boolean));
+  _uniqueEntityKey(name, entities, existingKeys = null) {
+    const existing = existingKeys || new Set(entities.map((entity) => entity.key).filter(Boolean));
     const normalized = String(name)
       .toLocaleLowerCase()
       .replaceAll("ß", "ss")

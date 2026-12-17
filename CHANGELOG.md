@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.1 - 2026-12-18
+
+### Fixed
+
+- Duplicating an entity opens a draft. Saving creates one entity with its final
+  name and register settings. Canceling discards the draft.
+- Failed entity saves keep the form open with the entered settings so the save
+  can be retried.
+
+### Documentation
+
+- Explained how to reuse existing entity IDs, migrate write automations from
+  Home Assistant's YAML Modbus integration, and remove orphaned copies left by
+  earlier versions.
+
 ## 1.7.0 - 2026-12-17
 
 ### Added

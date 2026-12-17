@@ -129,6 +129,13 @@ format.
 Use **Add entity** above the table. Long entity names wrap, and live value and
 diagnostic updates preserve the table while you scroll.
 
+Use **Duplicate** on an existing row to open an editable copy. Update the name,
+register address, and other settings, then select **Save** to create the entity.
+**Cancel** discards the draft. To remove entities left behind by earlier
+versions, choose the affected hub and use the broom icon
+(**Remove orphaned entities**). This removes Home Assistant entries for entities
+that are no longer in that hub's profile.
+
 Use **Edit profile order** above the table, move entries with the up and down
 arrows, and select **Save** to store the order in the profile. Click a column
 heading to sort the table, and click it again to reverse the order. Use
@@ -200,10 +207,31 @@ ID applies to reads, writes, and feedback for each entity.
 ### Entity names
 
 Renaming a register updates the integration's Home Assistant entity name.
-Home Assistant name overrides and entity IDs are retained. Entity keys are
+Home Assistant name overrides and entity IDs are retained. Renaming a hub
+updates its device name. Existing entity IDs can still contain the former hub
+name, so dashboard and automation references keep working. Entity keys are
 generated from the name and stay unchanged during normal edits.
 Regenerating keys changes Home Assistant unique IDs and can affect entity IDs,
 history, dashboards, and automations.
+
+### Migrate from Home Assistant's YAML Modbus integration
+
+1. Create a matching entity in Universal Modbus. Copy the register area,
+   zero-based address, Unit ID, data type, and any scale or offset.
+2. Remove or rename the old entity to free its entity ID. For an entity managed
+   in YAML, update the YAML configuration and apply the change in Home Assistant.
+3. Open the new entity's settings in Home Assistant and assign the previous
+   entity ID to keep existing dashboard references. [Home Assistant entity settings](https://www.home-assistant.io/docs/configuration/customizing-entities/#changing-the-attributes-of-an-entity)
+
+The native `modbus.write_register` and `modbus.write_coil` actions target
+Home Assistant's built-in Modbus hubs. For a Universal Modbus hub, update
+automations to use the action for the writable entity you configured. For a
+holding register configured as a `number`, use `number.set_value` and pass the
+value in the entity's configured units. Universal Modbus converts the value
+using the entity's scale and offset or its write formula. For a coil configured
+as a `switch`, use `switch.turn_on` and `switch.turn_off`.
+[Home Assistant Modbus actions](https://www.home-assistant.io/integrations/modbus/#list-of-actions)
+and [Number actions](https://www.home-assistant.io/integrations/number/#list-of-actions)
 
 ### Register areas and data types
 
@@ -390,7 +418,8 @@ error count, and the last successful poll.
 
 Bug reports and focused pull requests are welcome. Include the Home Assistant
 and integration versions, entity configuration, Modbus table and address, and
-relevant logs when reporting a reproducible issue.
+relevant logs when reporting a reproducible issue. For repeated log messages,
+include one complete log entry with the logger name and how often it occurs.
 
 Do not publish credentials, private device registers, or other sensitive data
 in exported hubs, logs, issues, or commits.

@@ -109,8 +109,13 @@ class _WriteClient:
 
 def _write_coordinator() -> UniversalModbusCoordinator:
     coordinator = UniversalModbusCoordinator.__new__(UniversalModbusCoordinator)
-    coordinator._client_lock = Lock()
-    coordinator._client = _WriteClient()
+    client = _WriteClient()
+    shared = coordinator_module._SharedConnection(client)
+    shared.references = 1
+    coordinator._client = client
+    coordinator._client_lock = shared.lock
+    coordinator._connection_key = ("test", 502)
+    coordinator._shared_connection = shared
     coordinator._slave = 10
     coordinator._device_id_parameter = "device_id"
     coordinator._request_delay = 0
@@ -428,3 +433,69 @@ def test_shutdown_waits_for_pulse_off_before_closing_client(monkeypatch) -> None
         ]
 
     asyncio.run(verify_shutdown())
+
+
+def test_entries_on_same_endpoint_share_client_and_locks(monkeypatch) -> None:
+    created = []
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            self.options = kwargs
+            self.closed = 0
+            created.append(self)
+
+        def read_holding_registers(self, *args, **kwargs) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(coordinator_module, "ModbusTcpClient", FakeClient)
+    monkeypatch.setattr(
+        coordinator_module.DataUpdateCoordinator,
+        "__init__",
+        lambda *args, **kwargs: None,
+    )
+
+    def entry(port: int, slave: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            data={
+                "host": "192.0.2.10",
+                "port": port,
+                "slave": slave,
+                "scan_interval": 5,
+                "timeout": 3,
+            },
+            options={"profile": {"name": "Test", "entities": []}},
+            entry_id=f"entry-{port}-{slave}",
+        )
+
+    first = UniversalModbusCoordinator(SimpleNamespace(), entry(502, 1))
+    second = UniversalModbusCoordinator(SimpleNamespace(), entry(502, 2))
+    other = UniversalModbusCoordinator(SimpleNamespace(), entry(503, 1))
+    try:
+        assert len(created) == 2
+        assert first._client is second._client
+        assert first._client is not other._client
+        assert first._client_lock is second._client_lock
+        assert first._operation_lock is second._operation_lock
+        assert first._client_lock is not other._client_lock
+        assert first._operation_lock is not other._operation_lock
+        assert created[0].options == {
+            "host": "192.0.2.10",
+            "port": 502,
+            "timeout": 3.0,
+        }
+
+        first._close_client()
+        first._close_client()
+        assert created[0].closed == 0
+        second._close_client()
+        second._close_client()
+        assert created[0].closed == 1
+        other._close_client()
+        assert created[1].closed == 1
+    finally:
+        first._close_client()
+        second._close_client()
+        other._close_client()

@@ -47,6 +47,57 @@ _LOGGER = logging.getLogger(__name__)
 _MAX_BIT_READ = 2000
 
 
+class _SharedConnection:
+    """One Modbus TCP connection and its locks, shared per host and port."""
+
+    def __init__(self, client: ModbusTcpClient) -> None:
+        self.client = client
+        self.lock = Lock()
+        self.operation_lock = asyncio.Lock()
+        self.references = 0
+
+
+_SHARED_CONNECTIONS: dict[tuple[str, int], _SharedConnection] = {}
+_SHARED_CONNECTIONS_LOCK = Lock()
+
+
+def _acquire_shared_connection(
+    host: str, port: int, timeout: float, client_options: dict[str, Any]
+) -> _SharedConnection:
+    """Return the connection shared by all entries for this Modbus endpoint.
+
+    The first active entry for the endpoint supplies the client options.
+    """
+    key = (host, port)
+    with _SHARED_CONNECTIONS_LOCK:
+        shared = _SHARED_CONNECTIONS.get(key)
+        if shared is None:
+            shared = _SharedConnection(
+                ModbusTcpClient(
+                    host=host, port=port, timeout=timeout, **client_options
+                )
+            )
+            _SHARED_CONNECTIONS[key] = shared
+        shared.references += 1
+    return shared
+
+
+def _release_shared_connection(
+    key: tuple[str, int], shared: _SharedConnection
+) -> None:
+    """Close the shared connection after its last config entry is unloaded."""
+    close_client = False
+    with _SHARED_CONNECTIONS_LOCK:
+        shared.references -= 1
+        if shared.references <= 0:
+            if _SHARED_CONNECTIONS.get(key) is shared:
+                del _SHARED_CONNECTIONS[key]
+            close_client = True
+    if close_client:
+        with shared.lock:
+            shared.client.close()
+
+
 @dataclass(frozen=True, slots=True)
 class _ReadItem:
     """One entity value inside a Modbus read batch."""
@@ -93,17 +144,23 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._next_request_at = perf_counter()
         # Client-side retries would bypass the delay between requests.
         client_options = {"retries": 0} if self._request_delay else {}
-        self._client = ModbusTcpClient(
-            host=entry.data[CONF_HOST],
-            port=int(entry.data.get(CONF_PORT, 502)),
-            timeout=float(entry.data.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)),
-            **client_options,
+        self._connection_key = (
+            str(entry.data[CONF_HOST]),
+            int(entry.data.get(CONF_PORT, 502)),
         )
+        shared = _acquire_shared_connection(
+            self._connection_key[0],
+            self._connection_key[1],
+            float(entry.data.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)),
+            client_options,
+        )
+        self._shared_connection: _SharedConnection | None = shared
+        self._client = shared.client
         self._device_id_parameter = modbus_device_parameter(
             self._client.read_holding_registers
         )
-        self._client_lock = Lock()
-        self._operation_lock = asyncio.Lock()
+        self._client_lock = shared.lock
+        self._operation_lock = shared.operation_lock
         self._closing = False
         self._active_pulses: set[asyncio.Future[None]] = set()
         self._poll_schedule = self._build_poll_schedule(
@@ -490,5 +547,8 @@ class UniversalModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.hass.async_add_executor_job(self._close_client)
 
     def _close_client(self) -> None:
-        with self._client_lock:
-            self._client.close()
+        if self._shared_connection is None:
+            return
+        shared = self._shared_connection
+        self._shared_connection = None
+        _release_shared_connection(self._connection_key, shared)
